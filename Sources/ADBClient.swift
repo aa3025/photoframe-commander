@@ -173,6 +173,20 @@ final class ADBClient {
         _ = try? runADB(["disconnect"])
     }
 
+    func powerOff(serial: String) throws {
+        let res = try runADB(["shell", "svc power shutdown || reboot -p"], serial: serial)
+        if res.status != 0 && !res.stderr.isEmpty {
+            throw ADBError.commandFailed(res.stderr)
+        }
+    }
+
+    func reboot(serial: String) throws {
+        let res = try runADB(["shell", "svc power reboot || reboot"], serial: serial)
+        if res.status != 0 && !res.stderr.isEmpty {
+            throw ADBError.commandFailed(res.stderr)
+        }
+    }
+
     func detectUSBDevice() throws -> DeviceInfo? {
         let res = try runADB(["devices", "-l"])
         let lines = res.stdout

@@ -17,6 +17,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
     private let previewToggleButton = NSButton(title: "Preview (F3)", target: nil, action: nil)
     private let wifiButton = NSButton(title: "Wi-Fi…", target: nil, action: nil)
     private let syncGalleryButton = NSButton(title: "Sync Gallery", target: nil, action: nil)
+    private let powerButton = NSButton(title: "Power…", target: nil, action: nil)
     private let refreshAllButton = NSButton(title: "Refresh (⌘R)", target: nil, action: nil)
 
     // Transfer progress bar
@@ -49,7 +50,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
         self.framePane = FilePaneViewController(side: .frame, initialPath: "/sdcard/Pictures")
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1220, height: 740),
+            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 760),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
@@ -140,6 +141,15 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
         syncGalleryButton.action = #selector(syncGalleryClicked)
         syncGalleryButton.translatesAutoresizingMaskIntoConstraints = false
 
+        powerButton.bezelStyle = .rounded
+        powerButton.controlSize = .regular
+        powerButton.image = NSImage(systemSymbolName: "power", accessibilityDescription: "Power")
+        powerButton.imagePosition = .imageLeading
+        powerButton.toolTip = "Gracefully power off or reboot the connected photo frame."
+        powerButton.target = self
+        powerButton.action = #selector(powerMenuAction)
+        powerButton.translatesAutoresizingMaskIntoConstraints = false
+
         refreshAllButton.bezelStyle = .rounded
         refreshAllButton.controlSize = .regular
         refreshAllButton.target = self
@@ -154,6 +164,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
         topBar.addSubview(previewToggleButton)
         topBar.addSubview(wifiButton)
         topBar.addSubview(syncGalleryButton)
+        topBar.addSubview(powerButton)
         topBar.addSubview(refreshAllButton)
 
         // Panes split view (Left Mac | Right Frame)
@@ -242,7 +253,10 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
             refreshAllButton.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -12),
             refreshAllButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
 
-            syncGalleryButton.trailingAnchor.constraint(equalTo: refreshAllButton.leadingAnchor, constant: -6),
+            powerButton.trailingAnchor.constraint(equalTo: refreshAllButton.leadingAnchor, constant: -6),
+            powerButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+
+            syncGalleryButton.trailingAnchor.constraint(equalTo: powerButton.leadingAnchor, constant: -6),
             syncGalleryButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
 
             wifiButton.trailingAnchor.constraint(equalTo: syncGalleryButton.leadingAnchor, constant: -6),
@@ -556,6 +570,66 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
                 self.isTransferring = false
                 self.setControlsEnabled(true)
                 self.framePane.reload()
+            }
+        }
+    }
+
+    @objc func powerMenuAction() {
+        guard !isTransferring else { return }
+        guard let device = connectedDevice else {
+            showError("No photo frame connected.")
+            return
+        }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Power Control — \(device.model)"
+        alert.informativeText = "Choose whether to gracefully power off or reboot the photo frame (\(device.serial))."
+        alert.addButton(withTitle: "Power Off")
+        alert.addButton(withTitle: "Reboot")
+        alert.addButton(withTitle: "Cancel")
+
+        let response = alert.runModal()
+        if response == .alertFirstButtonReturn {
+            executePowerCommand(serial: device.serial, reboot: false)
+        } else if response == .alertSecondButtonReturn {
+            executePowerCommand(serial: device.serial, reboot: true)
+        }
+    }
+
+    private func executePowerCommand(serial: String, reboot: Bool) {
+        isTransferring = true
+        progressContainer.isHidden = false
+        progressIndicator.isIndeterminate = true
+        progressIndicator.startAnimation(nil)
+        progressLabel.stringValue = reboot ? "Rebooting photo frame…" : "Powering off photo frame…"
+        setControlsEnabled(false)
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                if reboot {
+                    try ADBClient.shared.reboot(serial: serial)
+                } else {
+                    try ADBClient.shared.powerOff(serial: serial)
+                }
+                if serial.contains(":") {
+                    ADBClient.shared.disconnectWifi()
+                }
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.finishWifiProgress()
+                    self.connectedDevice = nil
+                    self.framePane.deviceSerial = nil
+                    self.deviceDot.textColor = .systemOrange
+                    self.deviceStatusLabel.stringValue = reboot ? "Frame rebooting…" : "Frame powered off"
+                    self.framePane.reload()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.finishWifiProgress()
+                    self.showError(error.localizedDescription)
+                }
             }
         }
     }
@@ -1041,7 +1115,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
     }
 
     private func setControlsEnabled(_ enabled: Bool) {
-        for btn in [f2Button, f3Button, f5Button, f6Button, f7Button, f8Button, wifiButton, syncGalleryButton, refreshAllButton] {
+        for btn in [f2Button, f3Button, f5Button, f6Button, f7Button, f8Button, wifiButton, syncGalleryButton, powerButton, refreshAllButton] {
             btn.isEnabled = enabled
         }
     }
