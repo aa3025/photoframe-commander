@@ -25,8 +25,9 @@ Install `adb` (`android-platform-tools`) on your Mac:
 Because the PF1001 receives power through the same USB-C port, enabling persistent Wi-Fi ADB lets you move the frame back to its wall charger and manage it wirelessly from then on:
 1. While connected via USB, click **Wi-Fi…** (`⌘K`) in the toolbar and choose **Enable Persistent Wi-Fi (USB)**.
 2. Wait for the confirmation dialog (this sets `persist.adb.tcp.port=5555` so Wi-Fi ADB stays active across reboots).
-3. Unplug the frame from your Mac and plug it into its wall power adapter.
-4. Once it boots and rejoins Wi-Fi, click **Wi-Fi…** (`⌘K`) → **Auto-Find on Wi-Fi** (or type the frame's IP) to reconnect wirelessly.
+3. Power off the frame cleanly — hold the power button on the back of the frame or click the **`⏻ Power…`** button in the top-right of FrameCommander and choose **Power Off**. *(Avoid simply yanking the USB cable while it is running, as that causes an unclean shutdown and triggers a recovery/restore step on the next boot.)*
+4. Once powered off, unplug the frame from your Mac and plug it into its wall power adapter.
+5. After it boots and rejoins Wi-Fi, click **Wi-Fi…** (`⌘K`) → **Auto-Find on Wi-Fi** (or type the frame's IP) to reconnect wirelessly.
 
 > **Security note:** The PF1001's `adbd` runs without RSA authentication, so persistent Wi-Fi ADB leaves port `5555` open on your local LAN. Only enable it on a trusted home network. To revert to USB-only ADB later, run `adb shell setprop persist.adb.tcp.port -1` and reboot the frame.
 
