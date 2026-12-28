@@ -380,24 +380,67 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
         guard !isTransferring else { return }
         let alert = NSAlert()
         alert.messageText = "Connect to Photo Frame via Wi-Fi"
-        alert.informativeText = "Enter the frame's IP address (port 5555 is added automatically), or click Auto-Find to scan your local Wi-Fi subnets."
+        alert.informativeText = """
+        Enter the frame's IP address (port 5555 is added automatically), or click Auto-Find to scan your local Wi-Fi subnets.
+
+        First-time setup: Connect the frame via USB once and click "Enable Persistent Wi-Fi (USB)" to keep port 5555 enabled permanently across reboots (so you can power it from a wall charger).
+        """
         alert.addButton(withTitle: "Connect")
         alert.addButton(withTitle: "Auto-Find on Wi-Fi")
+        alert.addButton(withTitle: "Enable Persistent Wi-Fi (USB)")
         alert.addButton(withTitle: "Cancel")
 
-        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
         input.placeholderString = "e.g. 10.42.0.155"
         input.stringValue = ADBClient.shared.lastWifiHost ?? ""
         alert.accessoryView = input
         alert.window.initialFirstResponder = input
 
         let response = alert.runModal()
-        if response == .alertFirstButtonReturn {
+        switch response {
+        case .alertFirstButtonReturn:
             let host = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !host.isEmpty else { return }
             connectWifiHost(host)
-        } else if response == .alertSecondButtonReturn {
+        case .alertSecondButtonReturn:
             autoFindWifiFrame()
+        case .alertThirdButtonReturn:
+            enablePersistentWifiAction()
+        default:
+            break
+        }
+    }
+
+    @objc func enablePersistentWifiAction() {
+        guard !isTransferring else { return }
+        isTransferring = true
+        progressContainer.isHidden = false
+        progressIndicator.isIndeterminate = true
+        progressIndicator.startAnimation(nil)
+        progressLabel.stringValue = "Enabling persistent Wi-Fi ADB (port 5555) over USB…"
+        setControlsEnabled(false)
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                let result = try ADBClient.shared.enablePersistentWifiADB()
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.finishWifiProgress()
+                    self.pollDevice(initialLoad: true)
+                    let info = NSAlert()
+                    info.alertStyle = .informational
+                    info.messageText = "Persistent Wi-Fi ADB Enabled"
+                    info.informativeText = result.details
+                    info.addButton(withTitle: "OK")
+                    info.runModal()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.finishWifiProgress()
+                    self.showError(error.localizedDescription)
+                }
+            }
         }
     }
 

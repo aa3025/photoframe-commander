@@ -173,6 +173,96 @@ final class ADBClient {
         _ = try? runADB(["disconnect"])
     }
 
+    func detectUSBDevice() throws -> DeviceInfo? {
+        let res = try runADB(["devices", "-l"])
+        let lines = res.stdout
+            .replacingOccurrences(of: "\r", with: "")
+            .components(separatedBy: "\n")
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("List of devices") || trimmed.hasPrefix("*") {
+                continue
+            }
+            let parts = trimmed.split(whereSeparator: { $0.isWhitespace })
+            guard parts.count >= 2, parts[1] == "device" else { continue }
+            let serial = String(parts[0])
+            if serial.contains(":") { continue } // skip TCP/Wi-Fi devices
+
+            var model = "Android Frame"
+            var product = ""
+            for token in parts.dropFirst(2) {
+                if token.hasPrefix("model:") {
+                    model = String(token.dropFirst("model:".count))
+                } else if token.hasPrefix("product:") {
+                    product = String(token.dropFirst("product:".count))
+                }
+            }
+            return DeviceInfo(serial: serial, model: model, androidVersion: "", product: product)
+        }
+        return nil
+    }
+
+    /// Configures persistent Wi-Fi ADB on port 5555 via a one-time USB connection
+    /// (`setprop persist.adb.tcp.port 5555` + `adb tcpip 5555`).
+    func enablePersistentWifiADB() throws -> (ip: String?, details: String) {
+        guard let usbDev = try detectUSBDevice() else {
+            throw ADBError.commandFailed(
+                "No photo frame detected over USB.\n\nTo enable persistent Wi-Fi ADB:\n1. Connect the frame to your Mac with a USB data cable.\n2. Wait until the frame boots and connects to Wi-Fi.\n3. Open Wi-Fi… (⌘K) and click \"Enable Persistent Wi-Fi ADB (USB)\" once.\n4. Unplug USB and power the frame from a wall charger — port 5555 will stay enabled across reboots."
+            )
+        }
+
+        // 1. Set persistent property so adbd listens on TCP port 5555 automatically after every reboot
+        let propRes = try runADB(["shell", "setprop persist.adb.tcp.port 5555"], serial: usbDev.serial)
+        if propRes.status != 0 {
+            throw ADBError.commandFailed("Failed to set persist.adb.tcp.port: \(propRes.stderr)")
+        }
+
+        // Verify property persisted
+        let verifyRes = try runADB(["shell", "getprop persist.adb.tcp.port"], serial: usbDev.serial)
+        let verifiedPort = verifyRes.stdout.replacingOccurrences(of: "\r", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard verifiedPort == "5555" else {
+            throw ADBError.commandFailed("Could not verify persist.adb.tcp.port=5555 (got '\(verifiedPort)'). Root adbd is required.")
+        }
+
+        // 2. Immediately switch adbd to TCP mode on port 5555 for the current session too
+        let tcpRes = try runADB(["tcpip", "5555"], serial: usbDev.serial)
+        if tcpRes.status != 0 {
+            throw ADBError.commandFailed(tcpRes.stderr.isEmpty ? tcpRes.stdout : tcpRes.stderr)
+        }
+
+        Thread.sleep(forTimeInterval: 1.5)
+
+        // 3. Read frame's current Wi-Fi IP and connect right away if available
+        let ipRes = try? runADB(["shell", "ip addr show wlan0 2>/dev/null"], serial: usbDev.serial)
+        var detectedIP: String?
+        if let ipOut = ipRes?.stdout {
+            for line in ipOut.components(separatedBy: "\n") {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("inet ") {
+                    let parts = trimmed.split(whereSeparator: { $0.isWhitespace })
+                    if parts.count >= 2 {
+                        detectedIP = String(parts[1].split(separator: "/").first ?? "")
+                        break
+                    }
+                }
+            }
+        }
+
+        if let ip = detectedIP, !ip.isEmpty {
+            _ = try? connectWifi(host: ip)
+            return (
+                ip,
+                "Persistent Wi-Fi ADB (port 5555) is now enabled on \(usbDev.model)!\n\nCurrent Wi-Fi IP: \(ip):5555\n\nYou can now unplug USB and power the frame from a wall charger. Port 5555 will stay enabled across reboots — use Wi-Fi… → Auto-Find if DHCP assigns a new IP."
+            )
+        } else {
+            return (
+                nil,
+                "Persistent Wi-Fi ADB (port 5555) is now enabled on \(usbDev.model)!\n\nThe frame isn't connected to Wi-Fi yet. Once it joins your Wi-Fi network, use Wi-Fi… → Auto-Find on Wi-Fi to connect wirelessly."
+            )
+        }
+    }
+
     /// Returns local private IPv4 /24 prefixes (e.g. ["10.42.0", "192.168.0"]) from active interfaces.
     func localPrivateSubnets() -> [String] {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
