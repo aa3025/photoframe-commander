@@ -11,7 +11,8 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
     // Top bar
     private let deviceDot = NSTextField(labelWithString: "●")
     private let deviceStatusLabel = NSTextField(labelWithString: "Checking USB photo frame…")
-    private let resizeCheckbox = NSButton(checkboxWithTitle: "Resize photos to 1280×800 on copy", target: nil, action: nil)
+    private let resizeCheckbox = NSButton(checkboxWithTitle: "Resize photos (1280×800)", target: nil, action: nil)
+    private let transcodeCheckbox = NSButton(checkboxWithTitle: "Transcode videos (H.264)", target: nil, action: nil)
     private let hiddenCheckbox = NSButton(checkboxWithTitle: "Hidden", target: nil, action: nil)
     private let previewToggleButton = NSButton(title: "Preview (F3)", target: nil, action: nil)
     private let syncGalleryButton = NSButton(title: "Sync Gallery", target: nil, action: nil)
@@ -96,12 +97,21 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
         deviceDot.translatesAutoresizingMaskIntoConstraints = false
 
         deviceStatusLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        deviceStatusLabel.lineBreakMode = .byTruncatingMiddle
+        deviceStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         deviceStatusLabel.translatesAutoresizingMaskIntoConstraints = false
 
         resizeCheckbox.state = .off
         resizeCheckbox.font = NSFont.systemFont(ofSize: 12)
         resizeCheckbox.toolTip = "When copying Mac → Frame, downscales larger images and converts HEIC/TIFF/WebP to 1280×800 JPEG (preserving aspect ratio & orientation)."
         resizeCheckbox.translatesAutoresizingMaskIntoConstraints = false
+
+        transcodeCheckbox.state = .off
+        transcodeCheckbox.font = NSFont.systemFont(ofSize: 12)
+        transcodeCheckbox.toolTip = "When copying Mac → Frame, transcodes videos via ffmpeg to PF1001-compatible H.264/AAC MP4 (max 1280×800) with live progress."
+        transcodeCheckbox.target = self
+        transcodeCheckbox.action = #selector(transcodeCheckboxToggled)
+        transcodeCheckbox.translatesAutoresizingMaskIntoConstraints = false
 
         hiddenCheckbox.state = .off
         hiddenCheckbox.font = NSFont.systemFont(ofSize: 12)
@@ -131,6 +141,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
         topBar.addSubview(deviceDot)
         topBar.addSubview(deviceStatusLabel)
         topBar.addSubview(resizeCheckbox)
+        topBar.addSubview(transcodeCheckbox)
         topBar.addSubview(hiddenCheckbox)
         topBar.addSubview(previewToggleButton)
         topBar.addSubview(syncGalleryButton)
@@ -216,6 +227,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
             deviceDot.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
 
             deviceStatusLabel.leadingAnchor.constraint(equalTo: deviceDot.trailingAnchor, constant: 6),
+            deviceStatusLabel.trailingAnchor.constraint(lessThanOrEqualTo: resizeCheckbox.leadingAnchor, constant: -12),
             deviceStatusLabel.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
 
             refreshAllButton.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -12),
@@ -227,10 +239,13 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
             previewToggleButton.trailingAnchor.constraint(equalTo: syncGalleryButton.leadingAnchor, constant: -8),
             previewToggleButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
 
-            hiddenCheckbox.trailingAnchor.constraint(equalTo: previewToggleButton.leadingAnchor, constant: -12),
+            hiddenCheckbox.trailingAnchor.constraint(equalTo: previewToggleButton.leadingAnchor, constant: -10),
             hiddenCheckbox.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
 
-            resizeCheckbox.trailingAnchor.constraint(equalTo: hiddenCheckbox.leadingAnchor, constant: -14),
+            transcodeCheckbox.trailingAnchor.constraint(equalTo: hiddenCheckbox.leadingAnchor, constant: -10),
+            transcodeCheckbox.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+
+            resizeCheckbox.trailingAnchor.constraint(equalTo: transcodeCheckbox.leadingAnchor, constant: -10),
             resizeCheckbox.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
 
             mainSplitView.topAnchor.constraint(equalTo: topBar.bottomAnchor),
@@ -379,6 +394,73 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
         framePane.reload()
     }
 
+    @objc private func transcodeCheckboxToggled() {
+        if transcodeCheckbox.state == .on {
+            if ensureFFmpegPath(promptIfMissing: true) == nil {
+                transcodeCheckbox.state = .off
+            }
+        }
+    }
+
+    @objc func chooseFFmpegPathAction() {
+        if let picked = promptForFFmpegExecutable(showNotFoundAlert: false) {
+            VideoTranscoder.shared.savedFFmpegPath = picked
+            let alert = NSAlert()
+            alert.messageText = "FFmpeg Configured"
+            alert.informativeText = "Using ffmpeg at:\n\(picked)"
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+        }
+    }
+
+    private func ensureFFmpegPath(promptIfMissing: Bool) -> String? {
+        if let found = VideoTranscoder.shared.findFFmpegPath() {
+            return found
+        }
+        guard promptIfMissing else { return nil }
+        if let picked = promptForFFmpegExecutable(showNotFoundAlert: true) {
+            VideoTranscoder.shared.savedFFmpegPath = picked
+            return picked
+        }
+        return nil
+    }
+
+    private func promptForFFmpegExecutable(showNotFoundAlert: Bool) -> String? {
+        if showNotFoundAlert {
+            let alert = NSAlert()
+            alert.messageText = "ffmpeg Not Found"
+            alert.informativeText = "Could not find ffmpeg in /opt/local/bin, /opt/homebrew/bin, /usr/local/bin, or PATH.\n\nPlease locate your ffmpeg executable to enable video transcoding."
+            alert.addButton(withTitle: "Locate ffmpeg…")
+            alert.addButton(withTitle: "Cancel")
+            if alert.runModal() != .alertFirstButtonReturn {
+                return nil
+            }
+        }
+
+        let panel = NSOpenPanel()
+        panel.title = "Select ffmpeg Executable"
+        panel.message = "Choose the ffmpeg binary (e.g. /opt/local/bin/ffmpeg or /usr/local/bin/ffmpeg)"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = true
+        if FileManager.default.fileExists(atPath: "/opt/local/bin") {
+            panel.directoryURL = URL(fileURLWithPath: "/opt/local/bin")
+        } else if FileManager.default.fileExists(atPath: "/usr/local/bin") {
+            panel.directoryURL = URL(fileURLWithPath: "/usr/local/bin")
+        }
+
+        guard panel.runModal() == .OK, let url = panel.url else {
+            return nil
+        }
+
+        guard FileManager.default.isExecutableFile(atPath: url.path) else {
+            showError("The selected file is not executable:\n\(url.path)")
+            return nil
+        }
+        return url.path
+    }
+
     @objc func togglePreviewAction() {
         setPreviewVisible(!isPreviewVisible)
     }
@@ -417,7 +499,8 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
 
     @objc private func cancelTransferClicked() {
         cancelRequested = true
-        progressLabel.stringValue = "Cancelling after current file…"
+        VideoTranscoder.shared.cancelActiveTranscode()
+        progressLabel.stringValue = "Cancelling…"
     }
 
     private func handleFunctionKey(_ fKey: Int) {
@@ -454,22 +537,47 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
         let sourceSide = activeSide
         let destPath = inactivePane.currentPath
         let resize = (sourceSide == .mac) && (resizeCheckbox.state == .on)
+        let transcode = (sourceSide == .mac) && (transcodeCheckbox.state == .on)
+
+        var ffmpegPath: String?
+        if transcode && items.contains(where: { $0.isVideo || $0.isDirectory }) {
+            guard let resolved = ensureFFmpegPath(promptIfMissing: true) else {
+                return
+            }
+            ffmpegPath = resolved
+        }
 
         // Confirm Move or batch Copy
         let verb = move ? "Move" : "Copy"
         let destLabel = sourceSide == .mac ? "Frame: \(destPath)" : "Mac: \(destPath)"
-        let resizeNote = resize ? "\n(Images larger than 1280×800 or HEIC will be resized/converted to JPEG.)" : ""
+        var notes: [String] = []
+        if resize {
+            notes.append("• Images larger than 1280×800 or HEIC will be resized/converted to JPEG.")
+        }
+        if transcode {
+            notes.append("• Videos will be transcoded with ffmpeg to H.264/AAC MP4 (max 1280×800).")
+        }
+        let noteText = notes.isEmpty ? "" : "\n\n" + notes.joined(separator: "\n")
 
         let alert = NSAlert()
         alert.messageText = "\(verb) \(items.count) item(s)?"
-        alert.informativeText = "Destination: \(destLabel)\(resizeNote)"
+        alert.informativeText = "Destination: \(destLabel)\(noteText)"
         alert.addButton(withTitle: verb)
         alert.addButton(withTitle: "Cancel")
         if alert.runModal() != .alertFirstButtonReturn {
             return
         }
 
-        executeTransfer(items: items, sourceSide: sourceSide, destPath: destPath, serial: serial, move: move, resize: resize)
+        executeTransfer(
+            items: items,
+            sourceSide: sourceSide,
+            destPath: destPath,
+            serial: serial,
+            move: move,
+            resize: resize,
+            transcode: transcode,
+            ffmpegPath: ffmpegPath
+        )
     }
 
     private func executeTransfer(
@@ -478,11 +586,14 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
         destPath: String,
         serial: String,
         move: Bool,
-        resize: Bool
+        resize: Bool,
+        transcode: Bool = false,
+        ffmpegPath: String? = nil
     ) {
         isTransferring = true
         cancelRequested = false
         progressContainer.isHidden = false
+        progressIndicator.isIndeterminate = false
         progressIndicator.doubleValue = 0
         progressLabel.stringValue = "Starting…"
         setControlsEnabled(false)
@@ -490,12 +601,16 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var errors: [String] = []
             let total = Double(items.count)
+            var pushedAnyVideo = false
 
             for (index, item) in items.enumerated() {
                 if self?.cancelRequested == true { break }
+                if item.isVideo || item.isDirectory { pushedAnyVideo = true }
 
                 DispatchQueue.main.async {
                     let verb = move ? "Moving" : "Copying"
+                    self?.progressIndicator.stopAnimation(nil)
+                    self?.progressIndicator.isIndeterminate = false
                     self?.progressLabel.stringValue = "\(verb) (\(index + 1)/\(items.count)): \(item.name)"
                     self?.progressIndicator.doubleValue = Double(index) / max(1, total)
                 }
@@ -503,7 +618,29 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
                 do {
                     if sourceSide == .mac {
                         let localURL = URL(fileURLWithPath: item.path)
-                        try ADBClient.shared.push(serial: serial, localURL: localURL, remoteDir: destPath, resizeImages: resize)
+                        try ADBClient.shared.push(
+                            serial: serial,
+                            localURL: localURL,
+                            remoteDir: destPath,
+                            resizeImages: resize,
+                            transcodeVideos: transcode,
+                            ffmpegPath: ffmpegPath,
+                            isCancelled: { [weak self] in self?.cancelRequested == true },
+                            onPhaseProgress: { [weak self] statusText, fraction in
+                                DispatchQueue.main.async {
+                                    guard let self = self else { return }
+                                    self.progressLabel.stringValue = "(\(index + 1)/\(items.count)) \(statusText)"
+                                    if let frac = fraction {
+                                        self.progressIndicator.stopAnimation(nil)
+                                        self.progressIndicator.isIndeterminate = false
+                                        self.progressIndicator.doubleValue = frac
+                                    } else {
+                                        self.progressIndicator.isIndeterminate = true
+                                        self.progressIndicator.startAnimation(nil)
+                                    }
+                                }
+                            }
+                        )
                         if move {
                             try FileManager.default.trashItem(at: localURL, resultingItemURL: nil)
                         }
@@ -514,6 +651,8 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
                             try ADBClient.shared.delete(serial: serial, remotePath: item.path)
                         }
                     }
+                } catch VideoTranscodeError.cancelled {
+                    break
                 } catch {
                     errors.append("\(item.name): \(error.localizedDescription)")
                 }
@@ -522,17 +661,19 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
             if sourceSide == .mac || move {
                 DispatchQueue.main.async {
                     self?.progressLabel.stringValue = "Syncing frame gallery…"
-                    self?.progressIndicator.doubleValue = 1.0
+                    self?.progressIndicator.isIndeterminate = true
+                    self?.progressIndicator.startAnimation(nil)
                 }
                 // Give MediaScanner time to index newly pushed photos/videos before syncing AiMor
-                let hasVideo = items.contains { $0.isVideo }
-                Thread.sleep(forTimeInterval: hasVideo ? 2.0 : 0.8)
+                Thread.sleep(forTimeInterval: pushedAnyVideo ? 2.0 : 0.8)
                 ADBClient.shared.syncAiMorGallery(serial: serial)
             }
 
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.isTransferring = false
+                self.progressIndicator.stopAnimation(nil)
+                self.progressIndicator.isIndeterminate = false
                 self.progressIndicator.doubleValue = 1.0
                 self.progressContainer.isHidden = true
                 self.setControlsEnabled(true)
@@ -784,13 +925,21 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
             return FileEntry(name: url.lastPathComponent, path: url.path, isDirectory: isDir.boolValue, size: size, modifiedDate: nil)
         }
         let resize = (resizeCheckbox.state == .on)
+        let transcode = (transcodeCheckbox.state == .on)
+        var ffmpegPath: String?
+        if transcode && entries.contains(where: { $0.isVideo || $0.isDirectory }) {
+            guard let resolved = ensureFFmpegPath(promptIfMissing: true) else { return }
+            ffmpegPath = resolved
+        }
         executeTransfer(
             items: entries,
             sourceSide: .mac,
             destPath: framePane.currentPath,
             serial: serial,
             move: false,
-            resize: resize
+            resize: resize,
+            transcode: transcode,
+            ffmpegPath: ffmpegPath
         )
     }
 

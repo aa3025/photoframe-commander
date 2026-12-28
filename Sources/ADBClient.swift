@@ -279,7 +279,20 @@ final class ADBClient {
         return entries
     }
 
-    func push(serial: String, localURL: URL, remoteDir: String, resizeImages: Bool) throws {
+    func push(
+        serial: String,
+        localURL: URL,
+        remoteDir: String,
+        resizeImages: Bool,
+        transcodeVideos: Bool = false,
+        ffmpegPath: String? = nil,
+        isCancelled: @escaping () -> Bool = { false },
+        onPhaseProgress: ((String, Double?) -> Void)? = nil
+    ) throws {
+        if isCancelled() {
+            throw VideoTranscodeError.cancelled
+        }
+
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: localURL.path, isDirectory: &isDir) else {
             throw ADBError.commandFailed("Local file not found: \(localURL.path)")
@@ -296,7 +309,17 @@ final class ADBClient {
                 options: [.skipsHiddenFiles]
             )
             for child in children {
-                try push(serial: serial, localURL: child, remoteDir: destSubdir, resizeImages: resizeImages)
+                if isCancelled() { throw VideoTranscodeError.cancelled }
+                try push(
+                    serial: serial,
+                    localURL: child,
+                    remoteDir: destSubdir,
+                    resizeImages: resizeImages,
+                    transcodeVideos: transcodeVideos,
+                    ffmpegPath: ffmpegPath,
+                    isCancelled: isCancelled,
+                    onPhaseProgress: onPhaseProgress
+                )
             }
             return
         }
@@ -304,8 +327,26 @@ final class ADBClient {
         var tempToCleanup: URL?
         let sourcePath: String
         let destName: String
+        let ext = localURL.pathExtension.lowercased()
 
-        if resizeImages, let prepared = ImageResizer.prepareForFrameIfNeeded(sourceURL: localURL) {
+        if transcodeVideos && FileEntry.videoExtensions.contains(ext) {
+            guard let ffmpeg = ffmpegPath ?? VideoTranscoder.shared.findFFmpegPath() else {
+                throw VideoTranscodeError.ffmpegNotFound
+            }
+            onPhaseProgress?("Transcoding \(localURL.lastPathComponent)… 0%", 0.0)
+            let transcoded = try VideoTranscoder.shared.transcodeForFrame(
+                sourceURL: localURL,
+                ffmpegPath: ffmpeg,
+                isCancelled: isCancelled
+            ) { fraction in
+                let pct = Int(round(fraction * 100))
+                onPhaseProgress?("Transcoding \(localURL.lastPathComponent)… \(pct)%", fraction)
+            }
+            sourcePath = transcoded.url.path
+            destName = transcoded.destName
+            tempToCleanup = transcoded.url
+            onPhaseProgress?("Uploading \(destName) to frame…", nil)
+        } else if resizeImages, let prepared = ImageResizer.prepareForFrameIfNeeded(sourceURL: localURL) {
             sourcePath = prepared.url.path
             destName = prepared.destName
             tempToCleanup = prepared.url
@@ -320,13 +361,17 @@ final class ADBClient {
             }
         }
 
+        if isCancelled() {
+            throw VideoTranscodeError.cancelled
+        }
+
         let remoteTarget = Formatters.joinPOSIX(remoteDir, destName)
         let res = try runADB(["push", sourcePath, remoteTarget], serial: serial)
         if res.status != 0 {
             throw ADBError.commandFailed(res.stderr.isEmpty ? res.stdout : res.stderr)
         }
 
-        // Notify Android MediaScanner so the frame gallery discovers the photo immediately
+        // Notify Android MediaScanner so the frame gallery discovers the photo/video immediately
         triggerMediaScan(serial: serial, remotePath: remoteTarget)
     }
 

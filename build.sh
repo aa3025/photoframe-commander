@@ -20,6 +20,7 @@ swiftc \
   -framework UniformTypeIdentifiers \
   "$ROOT_DIR/Sources/Models.swift" \
   "$ROOT_DIR/Sources/ImageResizer.swift" \
+  "$ROOT_DIR/Sources/VideoTranscoder.swift" \
   "$ROOT_DIR/Sources/ADBClient.swift" \
   "$ROOT_DIR/Sources/PreviewPanelViewController.swift" \
   "$ROOT_DIR/Sources/FilePaneViewController.swift" \
