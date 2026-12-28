@@ -1,6 +1,6 @@
 # FrameCommander
 
-A native macOS Total Commander-style dual-pane file manager for Android-based digital photo frames (built and tested for the **PF1001 / AEEZO Allwinner Android 6.0.1** frame running **AiMor** over USB ADB).
+A native macOS Total Commander-style dual-pane file manager for Android-based digital photo frames (built and tested for the [**PF1001 / AEEZO Allwinner Android 6.0.1** frame](https://www.amazon.co.uk/dp/B0GGB7LWX8) running **AiMor** over USB ADB).
 
 ## Features
 
