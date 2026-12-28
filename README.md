@@ -12,7 +12,12 @@ Before using FrameCommander, power on your photo frame and complete its initial 
 ### 2. Install Prerequisites on Linux
 FrameCommander uses **Python 3 + GTK 4 (`PyGObject`)**, **`adb`** (`android-tools`), and optionally **`ffmpeg`** (for video transcoding and HEIC/HEIF/WebP preview & conversion):
 
-- **Oracle Linux / RHEL / Fedora:**
+- **Oracle Linux / RHEL 10:**
+  ```bash
+  sudo dnf install python3-gobject gtk4 python3-cairo ffmpeg
+  ./build.sh --install-adb   # downloads official Google Android Platform-Tools into ~/.local/bin/adb
+  ```
+- **Fedora:**
   ```bash
   sudo dnf install python3-gobject gtk4 python3-cairo android-tools ffmpeg
   ```

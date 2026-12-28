@@ -10,6 +10,18 @@ INSTALL_BIN="$HOME/.local/bin"
 INSTALL_ICONS="$HOME/.local/share/icons/hicolor"
 INSTALL_APPS="$HOME/.local/share/applications"
 
+if [[ "${1:-}" == "--install-adb" ]]; then
+  echo "Downloading Google Android Platform-Tools (adb) for Linux x86_64..."
+  mkdir -p "$HOME/.local/share" "$INSTALL_BIN"
+  TMP_ZIP="$(mktemp /tmp/platform-tools-XXXXXX.zip)"
+  curl -fsSL "https://dl.google.com/android/repository/platform-tools-latest-linux.zip" -o "$TMP_ZIP"
+  rm -rf "$HOME/.local/share/platform-tools"
+  unzip -qo "$TMP_ZIP" -d "$HOME/.local/share"
+  rm -f "$TMP_ZIP"
+  ln -sf "$HOME/.local/share/platform-tools/adb" "$INSTALL_BIN/adb"
+  echo "  Installed adb to $INSTALL_BIN/adb"
+fi
+
 echo "Checking Linux runtime dependencies..."
 python3 - <<'PY'
 import sys
@@ -31,10 +43,13 @@ PY
 
 if command -v adb >/dev/null 2>&1; then
   echo "  adb: OK ($(command -v adb))"
+elif [ -x "$HOME/.local/bin/adb" ]; then
+  echo "  adb: OK ($HOME/.local/bin/adb)"
 else
   echo "  WARNING: 'adb' not found in PATH."
-  echo "           Install android-tools (Fedora/OL/RHEL: 'sudo dnf install android-tools',"
-  echo "           Ubuntu/Debian: 'sudo apt install adb', Arch: 'sudo pacman -S android-tools')."
+  echo "           Install via distro package (Fedora: 'sudo dnf install android-tools',"
+  echo "           Ubuntu/Debian: 'sudo apt install adb', Arch: 'sudo pacman -S android-tools'),"
+  echo "           or run './build.sh --install-adb' to install Google's official Linux Platform-Tools."
 fi
 
 if command -v ffmpeg >/dev/null 2>&1; then

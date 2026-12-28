@@ -89,6 +89,7 @@ class ADBClient:
             "/usr/bin/adb",
             "/usr/local/bin/adb",
             os.path.expanduser("~/.local/bin/adb"),
+            os.path.expanduser("~/.local/share/platform-tools/adb"),
             os.path.expanduser("~/Android/Sdk/platform-tools/adb"),
             "/opt/android-sdk/platform-tools/adb",
             "/snap/bin/adb",
