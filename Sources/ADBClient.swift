@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 enum ADBError: LocalizedError {
     case adbNotFound
@@ -26,7 +27,19 @@ struct CommandResult {
 final class ADBClient {
     static let shared = ADBClient()
 
+    private static let lastWifiHostKey = "FrameCommander.lastWifiHost"
     private let previewCacheDir: URL
+
+    var lastWifiHost: String? {
+        get { UserDefaults.standard.string(forKey: Self.lastWifiHostKey) }
+        set {
+            if let v = newValue, !v.isEmpty {
+                UserDefaults.standard.set(v, forKey: Self.lastWifiHostKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.lastWifiHostKey)
+            }
+        }
+    }
 
     init() {
         previewCacheDir = FileManager.default.temporaryDirectory
@@ -136,6 +149,140 @@ final class ADBClient {
             return DeviceInfo(serial: serial, model: model, androidVersion: version, product: product)
         }
         return nil
+    }
+
+    func connectWifi(host: String) throws -> String {
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw ADBError.commandFailed("Please enter an IP address.")
+        }
+        let target = trimmed.contains(":") ? trimmed : "\(trimmed):5555"
+        let res = try runADB(["connect", target])
+        let out = (res.stdout + " " + res.stderr)
+            .replacingOccurrences(of: "\r", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if res.status != 0 || out.lowercased().contains("failed") || out.lowercased().contains("cannot") || out.lowercased().contains("refused") {
+            throw ADBError.commandFailed(out.isEmpty ? "Failed to connect to \(target)." : out)
+        }
+        let ipOnly = String(target.split(separator: ":").first ?? Substring(trimmed))
+        lastWifiHost = ipOnly
+        return out
+    }
+
+    func disconnectWifi() {
+        _ = try? runADB(["disconnect"])
+    }
+
+    /// Returns local private IPv4 /24 prefixes (e.g. ["10.42.0", "192.168.0"]) from active interfaces.
+    func localPrivateSubnets() -> [String] {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return [] }
+        defer { freeifaddrs(ifaddr) }
+
+        var subnets: [String] = []
+        var seen: Set<String> = []
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+
+        while let cur = ptr {
+            defer { ptr = cur.pointee.ifa_next }
+            let flags = Int32(cur.pointee.ifa_flags)
+            guard (flags & IFF_UP) != 0, (flags & IFF_LOOPBACK) == 0 else { continue }
+            guard let addr = cur.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) else { continue }
+
+            var hostBuf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &hostBuf, socklen_t(hostBuf.count), nil, 0, NI_NUMERICHOST) == 0 {
+                let ip = String(cString: hostBuf)
+                // Only scan private LAN ranges (10.x, 192.168.x, 172.16-31.x); skip link-local & CGNAT/Tailscale (100.x)
+                let octets = ip.split(separator: ".").compactMap { Int($0) }
+                guard octets.count == 4 else { continue }
+                let isPrivate = (octets[0] == 10)
+                    || (octets[0] == 192 && octets[1] == 168)
+                    || (octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31)
+                guard isPrivate else { continue }
+                let prefix = "\(octets[0]).\(octets[1]).\(octets[2])"
+                if !seen.contains(prefix) {
+                    seen.insert(prefix)
+                    subnets.append(prefix)
+                }
+            }
+        }
+        return subnets
+    }
+
+    /// Fast non-blocking TCP probe on a single IPv4 host & port.
+    private func probeTCP(ip: String, port: UInt16, timeoutMs: Int32) -> Bool {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+
+        let origFlags = fcntl(fd, F_GETFL, 0)
+        _ = fcntl(fd, F_SETFL, origFlags | O_NONBLOCK)
+
+        var sa = sockaddr_in()
+        sa.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        sa.sin_family = sa_family_t(AF_INET)
+        sa.sin_port = port.bigEndian
+        guard inet_pton(AF_INET, ip, &sa.sin_addr) == 1 else { return false }
+
+        let connectRes = withUnsafePointer(to: &sa) { ptr -> Int32 in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
+                Darwin.connect(fd, saPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+
+        if connectRes == 0 { return true }
+        if errno != EINPROGRESS { return false }
+
+        var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        let pollRes = poll(&pfd, 1, timeoutMs)
+        guard pollRes > 0, (pfd.revents & Int16(POLLOUT)) != 0 else { return false }
+
+        var soError: Int32 = 0
+        var len = socklen_t(MemoryLayout<Int32>.size)
+        if getsockopt(fd, SOL_SOCKET, SO_ERROR, &soError, &len) == 0 && soError == 0 {
+            return true
+        }
+        return false
+    }
+
+    /// Scans local private /24 subnets in parallel for an open ADB TCP port (5555).
+    func scanForWifiFrames(port: UInt16 = 5555) -> [String] {
+        var candidates: [String] = []
+        if let last = lastWifiHost, !last.isEmpty {
+            candidates.append(last)
+        }
+        for prefix in localPrivateSubnets() {
+            for host in 1...254 {
+                let ip = "\(prefix).\(host)"
+                if !candidates.contains(ip) {
+                    candidates.append(ip)
+                }
+            }
+        }
+        guard !candidates.isEmpty else { return [] }
+
+        let lock = NSLock()
+        var openHosts: [String] = []
+        let group = DispatchGroup()
+        let sem = DispatchSemaphore(value: 64)
+        let queue = DispatchQueue.global(qos: .userInitiated)
+
+        for ip in candidates {
+            group.enter()
+            queue.async {
+                sem.wait()
+                let isOpen = self.probeTCP(ip: ip, port: port, timeoutMs: 350)
+                sem.signal()
+                if isOpen {
+                    lock.lock()
+                    openHosts.append(ip)
+                    lock.unlock()
+                }
+                group.leave()
+            }
+        }
+        group.wait()
+        return openHosts
     }
 
     func listStorages(serial: String, useSM: Bool = true) -> [FrameStorage] {

@@ -42,6 +42,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let cmdMenuItem = NSMenuItem()
         let cmdMenu = NSMenu(title: "Commands")
         cmdMenu.addItem(withTitle: "Refresh Both Panes", action: #selector(cmdRefresh), keyEquivalent: "r")
+        cmdMenu.addItem(withTitle: "Connect via Wi-Fi…", action: #selector(cmdConnectWifi), keyEquivalent: "k")
+        cmdMenu.addItem(withTitle: "Disconnect Wi-Fi ADB", action: #selector(cmdDisconnectWifi), keyEquivalent: "")
         cmdMenu.addItem(withTitle: "Sync Frame Gallery", action: #selector(cmdSyncGallery), keyEquivalent: "s")
         cmdMenu.addItem(withTitle: "Toggle Photo Preview", action: #selector(cmdTogglePreview), keyEquivalent: "p")
         cmdMenu.addItem(withTitle: "Set FFmpeg Executable…", action: #selector(cmdSetFFmpeg), keyEquivalent: "")
@@ -66,6 +68,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func cmdRefresh() { mainWindowController?.refreshAll() }
+    @objc private func cmdConnectWifi() { mainWindowController?.connectWifiAction() }
+    @objc private func cmdDisconnectWifi() { mainWindowController?.disconnectWifiAction() }
     @objc private func cmdSyncGallery() { mainWindowController?.syncGalleryClicked() }
     @objc private func cmdTogglePreview() { mainWindowController?.togglePreviewAction() }
     @objc private func cmdSetFFmpeg() { mainWindowController?.chooseFFmpegPathAction() }

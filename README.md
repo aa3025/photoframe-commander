@@ -12,6 +12,7 @@ A native macOS Total Commander-style dual-pane file manager for Android-based di
   - **External SD Card & USB Drives** (auto-detected via `sm list-volumes public` and `/storage/*` / `/mnt/media_rw/*`)
 - **Live Photo & Video Preview (`F3` / `Space`):** Collapsible preview panel for both local Mac files and frame photos, showing image dimensions/aspect ratio, or video thumbnail, duration, resolution, codec, and a warning if a local video uses a codec unsupported by the PF1001 (e.g. VP9/HEVC/AV1 instead of H.264).
 - **Optional 1280×800 Photo Resize:** Toggleable option to automatically downscale oversized photos and convert HEIC/TIFF/WebP to frame-native 1280×800 JPEG (preserving aspect ratio and EXIF orientation) when copying to the frame.
+- **USB & Wi-Fi ADB Support (with Auto-Find):** Works over USB or wireless ADB (`IP:5555`). Click **Wi-Fi…** (`⌘K`) to connect by IP or **Auto-Find on Wi-Fi** to scan your local private subnets for the frame in under a second (great when DHCP changes the frame's IP after a reboot).
 - **Optional H.264 Video Transcoding (`ffmpeg`):** Toggleable **Transcode videos (H.264)** option in the toolbar that converts videos (including VP9/HEVC/AV1/MOV/MKV) to PF1001-compatible H.264 (Main@3.1, `yuv420p`, max 1280×800) + AAC MP4 with a live transcoding progress bar and Cancel support. Auto-detects `ffmpeg` (MacPorts `/opt/local/bin/ffmpeg`, Homebrew, `PATH`) and prompts you to locate the `ffmpeg` binary if not found (also configurable via **Commands → Set FFmpeg Executable…**).
 - **Auto AiMor Gallery & Video Sync + Drag-and-Drop:** Automatically cleans orphaned `/sdcard/aimor/thumbnail` files, prunes deleted rows from AiMor's `db_aimor.db` (`MEDIA_BEAN`), auto-registers H.264 `.mp4` videos from MediaStore into `MEDIA_BEAN` so they appear and play in AiMor Gallery, triggers Android's `MEDIA_SCANNER_SCAN_FILE`, and reloads the frame slideshow after copies/deletes/moves/renames (plus a manual **Sync Gallery** / `⌘S` button). Supports dragging files directly from Finder onto the Frame pane.
 
@@ -46,3 +47,5 @@ This compiles the Swift/AppKit sources, generates `AppIcon.icns`, packages `buil
 | `F2` | Rename selected item |
 | `F8` / `⌘⌫` | Delete selected items |
 | `⌘R` | Refresh both panes & rescan frame storage |
+| `⌘K` | Connect via Wi-Fi / Auto-Find frame on LAN |
+| `⌘S` | Sync AiMor Gallery & reload frame slideshow |

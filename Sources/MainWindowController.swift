@@ -15,6 +15,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
     private let transcodeCheckbox = NSButton(checkboxWithTitle: "Transcode videos (H.264)", target: nil, action: nil)
     private let hiddenCheckbox = NSButton(checkboxWithTitle: "Hidden", target: nil, action: nil)
     private let previewToggleButton = NSButton(title: "Preview (F3)", target: nil, action: nil)
+    private let wifiButton = NSButton(title: "Wi-Fi…", target: nil, action: nil)
     private let syncGalleryButton = NSButton(title: "Sync Gallery", target: nil, action: nil)
     private let refreshAllButton = NSButton(title: "Refresh (⌘R)", target: nil, action: nil)
 
@@ -125,6 +126,13 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
         previewToggleButton.action = #selector(togglePreviewAction)
         previewToggleButton.translatesAutoresizingMaskIntoConstraints = false
 
+        wifiButton.bezelStyle = .rounded
+        wifiButton.controlSize = .regular
+        wifiButton.toolTip = "Connect to the photo frame over Wi-Fi ADB (port 5555) or auto-scan your local network."
+        wifiButton.target = self
+        wifiButton.action = #selector(connectWifiAction)
+        wifiButton.translatesAutoresizingMaskIntoConstraints = false
+
         syncGalleryButton.bezelStyle = .rounded
         syncGalleryButton.controlSize = .regular
         syncGalleryButton.toolTip = "Prune deleted photos/thumbnails from AiMor's database and reload the frame slideshow."
@@ -144,6 +152,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
         topBar.addSubview(transcodeCheckbox)
         topBar.addSubview(hiddenCheckbox)
         topBar.addSubview(previewToggleButton)
+        topBar.addSubview(wifiButton)
         topBar.addSubview(syncGalleryButton)
         topBar.addSubview(refreshAllButton)
 
@@ -233,10 +242,13 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
             refreshAllButton.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -12),
             refreshAllButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
 
-            syncGalleryButton.trailingAnchor.constraint(equalTo: refreshAllButton.leadingAnchor, constant: -8),
+            syncGalleryButton.trailingAnchor.constraint(equalTo: refreshAllButton.leadingAnchor, constant: -6),
             syncGalleryButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
 
-            previewToggleButton.trailingAnchor.constraint(equalTo: syncGalleryButton.leadingAnchor, constant: -8),
+            wifiButton.trailingAnchor.constraint(equalTo: syncGalleryButton.leadingAnchor, constant: -6),
+            wifiButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+
+            previewToggleButton.trailingAnchor.constraint(equalTo: wifiButton.leadingAnchor, constant: -6),
             previewToggleButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
 
             hiddenCheckbox.trailingAnchor.constraint(equalTo: previewToggleButton.leadingAnchor, constant: -10),
@@ -322,10 +334,15 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
 
                     if let dev = device {
                         self.deviceDot.textColor = .systemGreen
-                        let verStr = dev.androidVersion.isEmpty ? "" : " (Android \(dev.androidVersion))"
+                        let isWifi = dev.serial.contains(":")
+                        let transport = isWifi ? "Wi-Fi" : "USB"
+                        if isWifi, let ip = dev.serial.split(separator: ":").first {
+                            ADBClient.shared.lastWifiHost = String(ip)
+                        }
+                        let verStr = dev.androidVersion.isEmpty ? "" : " Android \(dev.androidVersion)"
                         let hasSD = storages.contains { ($0.kind == .externalSD || $0.kind == .usbDrive) && $0.isAvailable }
-                        let sdBadge = hasSD ? " • SD Card Mounted" : ""
-                        self.deviceStatusLabel.stringValue = "Connected: \(dev.model)\(verStr) [\(dev.serial)]\(sdBadge)"
+                        let sdBadge = hasSD ? " • SD" : ""
+                        self.deviceStatusLabel.stringValue = "\(dev.model)\(verStr) (\(transport): \(dev.serial))\(sdBadge)"
                         self.framePane.updateFrameStorages(storages)
 
                         if previousSerial != dev.serial || initialLoad {
@@ -333,7 +350,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
                         }
                     } else {
                         self.deviceDot.textColor = .systemRed
-                        self.deviceStatusLabel.stringValue = "Frame disconnected — connect PF1001 via USB"
+                        self.deviceStatusLabel.stringValue = "Disconnected — plug USB or click Wi-Fi…"
                         if previousSerial != nil || initialLoad {
                             self.framePane.reload()
                         }
@@ -357,6 +374,120 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
     @objc func refreshAll() {
         macPane.reload()
         pollDevice(initialLoad: true)
+    }
+
+    @objc func connectWifiAction() {
+        guard !isTransferring else { return }
+        let alert = NSAlert()
+        alert.messageText = "Connect to Photo Frame via Wi-Fi"
+        alert.informativeText = "Enter the frame's IP address (port 5555 is added automatically), or click Auto-Find to scan your local Wi-Fi subnets."
+        alert.addButton(withTitle: "Connect")
+        alert.addButton(withTitle: "Auto-Find on Wi-Fi")
+        alert.addButton(withTitle: "Cancel")
+
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        input.placeholderString = "e.g. 10.42.0.155"
+        input.stringValue = ADBClient.shared.lastWifiHost ?? ""
+        alert.accessoryView = input
+        alert.window.initialFirstResponder = input
+
+        let response = alert.runModal()
+        if response == .alertFirstButtonReturn {
+            let host = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !host.isEmpty else { return }
+            connectWifiHost(host)
+        } else if response == .alertSecondButtonReturn {
+            autoFindWifiFrame()
+        }
+    }
+
+    @objc func disconnectWifiAction() {
+        guard !isTransferring else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            ADBClient.shared.disconnectWifi()
+            DispatchQueue.main.async {
+                self?.pollDevice(initialLoad: true)
+            }
+        }
+    }
+
+    private func connectWifiHost(_ host: String) {
+        isTransferring = true
+        progressContainer.isHidden = false
+        progressIndicator.isIndeterminate = true
+        progressIndicator.startAnimation(nil)
+        progressLabel.stringValue = "Connecting to \(host) over Wi-Fi…"
+        setControlsEnabled(false)
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                _ = try ADBClient.shared.connectWifi(host: host)
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.finishWifiProgress()
+                    self.pollDevice(initialLoad: true)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.finishWifiProgress()
+                    self.showError(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func autoFindWifiFrame() {
+        isTransferring = true
+        progressContainer.isHidden = false
+        progressIndicator.isIndeterminate = true
+        progressIndicator.startAnimation(nil)
+        let subnets = ADBClient.shared.localPrivateSubnets()
+        let subnetDesc = subnets.isEmpty ? "local network" : subnets.map { "\($0).x" }.joined(separator: ", ")
+        progressLabel.stringValue = "Scanning \(subnetDesc) for ADB port 5555…"
+        setControlsEnabled(false)
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let hosts = ADBClient.shared.scanForWifiFrames(port: 5555)
+            guard !hosts.isEmpty else {
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.finishWifiProgress()
+                    self.showError("No photo frame found listening on port 5555 across \(subnetDesc).\n\nMake sure the frame is powered on and connected to the same Wi-Fi network.")
+                }
+                return
+            }
+
+            var connectedHost: String?
+            var lastError: Error?
+            for ip in hosts {
+                do {
+                    _ = try ADBClient.shared.connectWifi(host: ip)
+                    connectedHost = ip
+                    break
+                } catch {
+                    lastError = error
+                }
+            }
+
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.finishWifiProgress()
+                if connectedHost != nil {
+                    self.pollDevice(initialLoad: true)
+                } else {
+                    self.showError(lastError?.localizedDescription ?? "Found \(hosts.joined(separator: ", ")) but ADB connection failed.")
+                }
+            }
+        }
+    }
+
+    private func finishWifiProgress() {
+        progressIndicator.stopAnimation(nil)
+        progressIndicator.isIndeterminate = false
+        progressContainer.isHidden = true
+        isTransferring = false
+        setControlsEnabled(true)
     }
 
     @objc func syncGalleryClicked() {
@@ -867,7 +998,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
     }
 
     private func setControlsEnabled(_ enabled: Bool) {
-        for btn in [f2Button, f3Button, f5Button, f6Button, f7Button, f8Button, syncGalleryButton, refreshAllButton] {
+        for btn in [f2Button, f3Button, f5Button, f6Button, f7Button, f8Button, wifiButton, syncGalleryButton, refreshAllButton] {
             btn.isEnabled = enabled
         }
     }

@@ -479,7 +479,7 @@ final class FilePaneViewController: NSViewController, NSTableViewDataSource, NST
                 entries = []
                 tableView.reloadData()
                 diskUsageText = ""
-                emptyOverlayLabel.stringValue = "Photo frame not connected.\nPlug in PF1001 via USB and click Refresh."
+                emptyOverlayLabel.stringValue = "Photo frame not connected.\nPlug in PF1001 via USB or click Wi-Fi… to connect wirelessly."
                 emptyOverlayLabel.isHidden = false
                 updateStatusBar()
                 return
