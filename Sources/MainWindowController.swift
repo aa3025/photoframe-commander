@@ -524,8 +524,9 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
                     self?.progressLabel.stringValue = "Syncing frame gallery…"
                     self?.progressIndicator.doubleValue = 1.0
                 }
-                // Give MediaScanner a moment to index newly pushed files before refreshing AiMor
-                Thread.sleep(forTimeInterval: 0.8)
+                // Give MediaScanner time to index newly pushed photos/videos before syncing AiMor
+                let hasVideo = items.contains { $0.isVideo }
+                Thread.sleep(forTimeInterval: hasVideo ? 2.0 : 0.8)
                 ADBClient.shared.syncAiMorGallery(serial: serial)
             }
 

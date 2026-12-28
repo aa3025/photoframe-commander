@@ -10,9 +10,9 @@ A native macOS Total Commander-style dual-pane file manager for Android-based di
   - **Wi-Fi Photos (AiMor)** (`/sdcard/aimor/image`)
   - **Internal Storage** (`/sdcard`)
   - **External SD Card & USB Drives** (auto-detected via `sm list-volumes public` and `/storage/*` / `/mnt/media_rw/*`)
-- **Live Photo Preview (`F3` / `Space`):** Collapsible preview panel for both local Mac photos and photos stored on the frame, showing image dimensions, aspect ratio, file size, and an **Open in Preview** button.
+- **Live Photo & Video Preview (`F3` / `Space`):** Collapsible preview panel for both local Mac files and frame photos, showing image dimensions/aspect ratio, or video thumbnail, duration, resolution, codec, and a warning if a local video uses a codec unsupported by the PF1001 (e.g. VP9/HEVC/AV1 instead of H.264).
 - **Optional 1280×800 Photo Resize:** Toggleable option to automatically downscale oversized photos and convert HEIC/TIFF/WebP to frame-native 1280×800 JPEG (preserving aspect ratio and EXIF orientation) when copying to the frame.
-- **Auto AiMor Gallery Sync & Drag-and-Drop:** Automatically cleans orphaned `/sdcard/aimor/thumbnail` files, prunes deleted rows from AiMor's `db_aimor.db` (`MEDIA_BEAN`), triggers Android's `MEDIA_SCANNER_SCAN_FILE`, and reloads the frame slideshow after copies/deletes/moves/renames (plus a manual **Sync Gallery** / `⌘S` button). Supports dragging files directly from Finder onto the Frame pane.
+- **Auto AiMor Gallery & Video Sync + Drag-and-Drop:** Automatically cleans orphaned `/sdcard/aimor/thumbnail` files, prunes deleted rows from AiMor's `db_aimor.db` (`MEDIA_BEAN`), auto-registers H.264 `.mp4` videos from MediaStore into `MEDIA_BEAN` so they appear and play in AiMor Gallery, triggers Android's `MEDIA_SCANNER_SCAN_FILE`, and reloads the frame slideshow after copies/deletes/moves/renames (plus a manual **Sync Gallery** / `⌘S` button). Supports dragging files directly from Finder onto the Frame pane.
 
 ## Requirements
 

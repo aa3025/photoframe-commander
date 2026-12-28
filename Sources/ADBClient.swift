@@ -408,8 +408,8 @@ final class ADBClient {
     /// Keeps AiMor's internal SQLite database (`db_aimor.db`), thumbnail cache, and live slideshow
     /// in sync after files are pushed, deleted, moved, or renamed on the frame.
     func syncAiMorGallery(serial: String) {
-        let script = """
-        # 1. Remove orphaned AiMor thumbnails whose source image no longer exists
+        // 1. Clean orphaned AiMor thumbnails and stale MediaStore thumbnail entries (pure sh, no sed)
+        let cleanupScript = #"""
         for t in /sdcard/aimor/thumbnail/*.jpg; do
           [ -f "$t" ] || continue
           base="${t##*/}"
@@ -419,16 +419,78 @@ final class ADBClient {
           fi
         done
 
-        # 2. Clean stale MediaStore entries for missing aimor thumbnails
         content query --uri content://media/external/file --projection _data --where "_data LIKE '%/aimor/thumbnail/%'" 2>/dev/null | \
-        sed -n 's/.*_data=//p' | while read -r p; do
-          p="${p%% *}"
-          if [ -n "$p" ] && [ ! -f "$p" ]; then
-            content delete --uri content://media/external/file --where "_data='$p'" >/dev/null 2>&1
-          fi
+        while IFS= read -r line; do
+          case "$line" in
+            Row:*)
+              p="${line#*_data=}"
+              p="${p%% *}"
+              if [ -n "$p" ] && [ ! -f "$p" ]; then
+                content delete --uri content://media/external/file --where "_data='$p'" >/dev/null 2>&1
+              fi
+              ;;
+          esac
         done
+        """#
+        _ = try? runADB(["shell", cleanupScript], serial: serial)
 
-        # 3. Stop AiMor, prune MEDIA_BEAN rows pointing to missing files, fix DB ownership, and relaunch
+        // 2. Query MediaStore videos and parse safely in Swift
+        var videoInsertSQL: [String] = []
+        if let vidRes = try? runADB([
+            "shell",
+            "content query --uri content://media/external/video/media --projection _id:_data:duration:width:height 2>/dev/null"
+        ], serial: serial), vidRes.status == 0 {
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            let df = DateFormatter()
+            df.dateFormat = "yyyy/MM/dd HH:mm"
+            let nowStr = df.string(from: Date())
+
+            let lines = vidRes.stdout
+                .replacingOccurrences(of: "\r", with: "")
+                .components(separatedBy: "\n")
+
+            for line in lines where line.hasPrefix("Row:") {
+                guard let idRange = line.range(of: "_id="),
+                      let dataRange = line.range(of: ", _data="),
+                      let durRange = line.range(of: ", duration="),
+                      let widthRange = line.range(of: ", width="),
+                      let heightRange = line.range(of: ", height=") else {
+                    continue
+                }
+
+                let vidId = Int64(line[idRange.upperBound..<dataRange.lowerBound]) ?? 0
+                let vidPath = String(line[dataRange.upperBound..<durRange.lowerBound])
+                let durStr = String(line[durRange.upperBound..<widthRange.lowerBound])
+                let widthStr = String(line[widthRange.upperBound..<heightRange.lowerBound])
+                let heightStr = String(line[heightRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+
+                guard !vidPath.isEmpty else { continue }
+                let dur = Double(durStr) ?? 0.0
+                let width = Double(widthStr) ?? 1280.0
+                let height = Double(heightStr) ?? 720.0
+                let fileName = (vidPath as NSString).lastPathComponent
+
+                let sqlPath = vidPath.replacingOccurrences(of: "'", with: "''")
+                let sqlName = fileName.replacingOccurrences(of: "'", with: "''")
+                let sqlNowStr = nowStr.replacingOccurrences(of: "'", with: "''")
+
+                let sql = """
+                INSERT INTO MEDIA_BEAN (DEST_FILE_NAME, MEDIA_TYPE, IS_DISPLAY, TITLE, U_ID, MEDIA_PATH, IS_AUTO_PLAY, DURATION, MUTE, SCALE_TYPE, MAX_SCALE, MIN_SCALE, M_MULTIPLE, FOCUS_X, FOCUS_Y, TAKEN_PIC_TIME, UPLOAD_TIME, UPLOAD_TIME_LONG, PHOTO_WIDTH, PHOTOHEIGHT, LIKED, GROUP_LABEL, MEDIA_STORE_ID) \
+                SELECT '\(sqlName)', 1, 0, '\(sqlName)', 0, '\(sqlPath)', 1, \(dur), 0, 1, 1.0, 1.0, 1.0, 0.5, 0.5, '\(nowMs)', '\(sqlNowStr)', \(nowMs), \(width), \(height), 0, '', \(vidId) \
+                WHERE NOT EXISTS (SELECT 1 FROM MEDIA_BEAN WHERE MEDIA_PATH='\(sqlPath)');
+                """
+                videoInsertSQL.append(sql)
+            }
+        }
+
+        // 3. Stop AiMor, prune missing MEDIA_BEAN rows, register any new videos, fix DB ownership, and relaunch
+        var insertCommands = ""
+        for sql in videoInsertSQL {
+            let qSql = Formatters.shellQuote(sql)
+            insertCommands += "  /system/xbin/sqlite3 \"$DB\" \(qSql)\n"
+        }
+
+        let dbScript = """
         DB="/data/data/com.efercro.os.aimor/databases/db_aimor.db"
         if [ -f "$DB" ] && [ -x /system/xbin/sqlite3 ]; then
           am force-stop com.efercro.os.aimor
@@ -438,11 +500,12 @@ final class ADBClient {
               /system/xbin/sqlite3 "$DB" "DELETE FROM MEDIA_BEAN WHERE _id=$id;"
             fi
           done
+        \(insertCommands)
           chown system:system /data/data/com.efercro.os.aimor/databases/db_aimor.db* 2>/dev/null || true
           am start -n com.efercro.os.aimor/cn.nineox.robot.aimor.activity.MainActivity >/dev/null 2>&1
         fi
         """
-        _ = try? runADB(["shell", script], serial: serial)
+        _ = try? runADB(["shell", dbScript], serial: serial)
     }
 
     func triggerMediaScan(serial: String, remotePath: String) {

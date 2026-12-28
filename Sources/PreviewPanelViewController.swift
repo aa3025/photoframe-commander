@@ -1,4 +1,6 @@
 import Cocoa
+import AVFoundation
+import CoreMedia
 import UniformTypeIdentifiers
 
 final class PreviewPanelViewController: NSViewController {
@@ -162,6 +164,21 @@ final class PreviewPanelViewController: NSViewController {
             "Path: \(entry.path)"
         ]
 
+        if entry.isVideo {
+            if side == .mac {
+                let url = URL(fileURLWithPath: entry.path)
+                loadVideoPreview(from: url, baseMeta: baseMeta, token: token)
+            } else {
+                currentPreviewURL = nil
+                spinner.stopAnimation(nil)
+                imageView.image = NSImage(systemSymbolName: "film", accessibilityDescription: "Video")
+                placeholderLabel.isHidden = true
+                metaLabel.stringValue = (baseMeta + ["Note: Video stored on frame (copy to Mac to play locally)"]).joined(separator: "\n")
+                openExternalButton.isEnabled = false
+            }
+            return
+        }
+
         if !entry.isImage {
             currentPreviewURL = side == .mac ? URL(fileURLWithPath: entry.path) : nil
             spinner.stopAnimation(nil)
@@ -233,6 +250,85 @@ final class PreviewPanelViewController: NSViewController {
                     self.placeholderLabel.isHidden = false
                     self.openExternalButton.isEnabled = false
                 }
+            }
+        }
+    }
+
+    private func loadVideoPreview(from url: URL, baseMeta: [String], token: UUID) {
+        imageView.image = nil
+        placeholderLabel.stringValue = "Inspecting video…"
+        placeholderLabel.isHidden = false
+        spinner.startAnimation(nil)
+        openExternalButton.isEnabled = false
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let asset = AVURLAsset(url: url)
+            let durationSec = CMTimeGetSeconds(asset.duration)
+            let videoTracks = asset.tracks(withMediaType: .video)
+
+            var codecName = "Unknown"
+            var dimsText: String?
+            var unsupportedWarning: String?
+
+            if let track = videoTracks.first {
+                let size = track.naturalSize.applying(track.preferredTransform)
+                let w = Int(abs(round(size.width)))
+                let h = Int(abs(round(size.height)))
+                if w > 0 && h > 0 {
+                    dimsText = "\(w) × \(h)"
+                }
+                if let desc = track.formatDescriptions.first {
+                    let subType = CMFormatDescriptionGetMediaSubType(desc as! CMFormatDescription)
+                    let chars: [CChar] = [
+                        CChar(truncatingIfNeeded: (subType >> 24) & 0xff),
+                        CChar(truncatingIfNeeded: (subType >> 16) & 0xff),
+                        CChar(truncatingIfNeeded: (subType >> 8) & 0xff),
+                        CChar(truncatingIfNeeded: subType & 0xff),
+                        0
+                    ]
+                    codecName = String(cString: chars).trimmingCharacters(in: .whitespaces)
+                    let lower = codecName.lowercased()
+                    if lower.contains("vp09") || lower.contains("vp9") || lower.contains("av01") || lower.contains("hvc") || lower.contains("hev") {
+                        unsupportedWarning = "⚠️ Codec '\(codecName)' is NOT supported by PF1001 (needs H.264 / avc1)."
+                    }
+                }
+            }
+
+            let gen = AVAssetImageGenerator(asset: asset)
+            gen.appliesPreferredTrackTransform = true
+            gen.maximumSize = CGSize(width: 640, height: 640)
+            let time = CMTime(seconds: min(1.0, max(0.0, durationSec * 0.1)), preferredTimescale: 600)
+            let thumbImage: NSImage?
+            if let cg = try? gen.copyCGImage(at: time, actualTime: nil) {
+                thumbImage = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+            } else {
+                thumbImage = NSImage(systemSymbolName: "film", accessibilityDescription: "Video")
+            }
+
+            DispatchQueue.main.async {
+                guard let self = self, self.requestToken == token else { return }
+                self.spinner.stopAnimation(nil)
+                self.currentPreviewURL = url
+                self.imageView.image = thumbImage
+                self.placeholderLabel.isHidden = true
+
+                var lines = baseMeta
+                if durationSec.isFinite && durationSec > 0 {
+                    let mins = Int(durationSec) / 60
+                    let secs = Int(durationSec) % 60
+                    lines.insert(String(format: "Duration: %d:%02d", mins, secs), at: 1)
+                }
+                if let dims = dimsText {
+                    lines.insert("Resolution: \(dims) (\(codecName))", at: 1)
+                } else {
+                    lines.insert("Codec: \(codecName)", at: 1)
+                }
+                if let warn = unsupportedWarning {
+                    lines.append("")
+                    lines.append(warn)
+                }
+                self.metaLabel.stringValue = lines.joined(separator: "\n")
+                self.openExternalButton.isEnabled = true
             }
         }
     }

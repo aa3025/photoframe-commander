@@ -48,8 +48,17 @@ struct FileEntry: Equatable, Hashable {
         return Self.imageExtensions.contains(fileExtension)
     }
 
+    var isVideo: Bool {
+        guard !isDirectory && !isParentLink else { return false }
+        return Self.videoExtensions.contains(fileExtension)
+    }
+
     static let imageExtensions: Set<String> = [
         "jpg", "jpeg", "png", "gif", "bmp", "webp", "heic", "heif", "tif", "tiff"
+    ]
+
+    static let videoExtensions: Set<String> = [
+        "mp4", "m4v", "mov", "mkv", "avi", "3gp", "webm", "flv", "wmv"
     ]
 }
 

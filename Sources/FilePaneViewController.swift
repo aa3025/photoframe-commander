@@ -761,6 +761,10 @@ final class FilePaneViewController: NSViewController, NSTableViewDataSource, NST
                 cell.imageView?.image = NSImage(systemSymbolName: "photo", accessibilityDescription: "Image")
                 cell.imageView?.contentTintColor = .systemGreen
                 cell.textField?.font = NSFont.systemFont(ofSize: 12.5, weight: .regular)
+            } else if entry.isVideo {
+                cell.imageView?.image = NSImage(systemSymbolName: "film", accessibilityDescription: "Video")
+                cell.imageView?.contentTintColor = .systemPurple
+                cell.textField?.font = NSFont.systemFont(ofSize: 12.5, weight: .regular)
             } else {
                 cell.imageView?.image = NSImage(systemSymbolName: "doc", accessibilityDescription: "File")
                 cell.imageView?.contentTintColor = .secondaryLabelColor

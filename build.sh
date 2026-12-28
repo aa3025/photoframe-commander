@@ -15,6 +15,8 @@ swiftc \
   -target x86_64-apple-macos12.0 \
   -framework Cocoa \
   -framework ImageIO \
+  -framework AVFoundation \
+  -framework CoreMedia \
   -framework UniformTypeIdentifiers \
   "$ROOT_DIR/Sources/Models.swift" \
   "$ROOT_DIR/Sources/ImageResizer.swift" \
