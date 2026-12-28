@@ -1,36 +1,62 @@
 # FrameCommander
 
-A native macOS Total Commander-style dual-pane file manager for Android-based digital photo frames (built and tested for the [**PF1001 / AEEZO Allwinner Android 6.0.1** frame](https://www.amazon.co.uk/dp/B0GGB7LWX8) running **AiMor** over USB ADB).
+A native macOS Total Commander-style dual-pane file manager for Android-based digital photo frames (built and tested for the [**PF1001 / AEEZO Allwinner A33 Android 6.0.1** frame](https://www.amazon.co.uk/dp/B0GGB7LWX8) running **AiMor** over USB or Wi-Fi ADB).
+
+## Quick Start Guide
+
+### 1. Set Up the Frame First
+Before using FrameCommander, power on your photo frame and complete its initial setup following the **instructions shipped with the frame** — including connecting it to the **same Wi-Fi network** as your Mac.
+
+### 2. Install Prerequisites on macOS
+Install `adb` (`android-platform-tools`) on your Mac:
+- **MacPorts:** `sudo port install android-platform-tools`
+- **Homebrew:** `brew install android-platform-tools`
+
+*(Optional — for transcoding videos to H.264 on copy)* Install `ffmpeg`:
+- **MacPorts:** `sudo port install ffmpeg`
+- **Homebrew:** `brew install ffmpeg`
+
+### 3. Open FrameCommander & Connect via USB
+1. Copy `build/FrameCommander.app` to `~/Applications` (or `/Applications`) and open it *(or build from source with `./build.sh`)*.
+2. Plug the frame into your Mac using a **USB-C data cable** (make sure it is not a charge-only cable).
+3. Wait a few seconds for the frame to boot — the status dot in the top-left turns green (`AEEZO Android 6.0.1 (USB: ...)`) and the right pane opens `/sdcard/Pictures`.
+
+### 4. (Optional) Enable Persistent Wi-Fi Access
+Because the PF1001 receives power through the same USB-C port, enabling persistent Wi-Fi ADB lets you move the frame back to its wall charger and manage it wirelessly from then on:
+1. While connected via USB, click **Wi-Fi…** (`⌘K`) in the toolbar and choose **Enable Persistent Wi-Fi (USB)**.
+2. Wait for the confirmation dialog (this sets `persist.adb.tcp.port=5555` so Wi-Fi ADB stays active across reboots).
+3. Unplug the frame from your Mac and plug it into its wall power adapter.
+4. Once it boots and rejoins Wi-Fi, click **Wi-Fi…** (`⌘K`) → **Auto-Find on Wi-Fi** (or type the frame's IP) to reconnect wirelessly.
+
+> **Security note:** The PF1001's `adbd` runs without RSA authentication, so persistent Wi-Fi ADB leaves port `5555` open on your local LAN. Only enable it on a trusted home network. To revert to USB-only ADB later, run `adb shell setprop persist.adb.tcp.port -1` and reboot the frame.
+
+### 5. Copy, Preview & Manage Photos and Videos
+- **Left pane (Mac) / Right pane (Frame):** Click a pane or press `Tab` to switch the active side. Use the quick-jump buttons above the Frame pane to open **Pictures** (`/sdcard/Pictures`), **Wi-Fi Photos** (`/sdcard/aimor/image`), **Internal (`/sdcard`)**, or an inserted **SD Card**.
+- **Resize photos (optional):** Check **Resize photos (1280×800)** in the toolbar to automatically downscale large photos and convert HEIC/TIFF/WebP to frame-native 1280×800 JPEG while keeping EXIF orientation.
+- **Copy videos (optional):** Check **Transcode videos (H.264)** to automatically convert unsupported codecs (such as VP9, HEVC, AV1, MOV, MKV) via `ffmpeg` to PF1001-compatible H.264/AAC MP4 with a live progress bar. If `ffmpeg` isn't in standard paths, FrameCommander will prompt you to locate the binary.
+- **Transfer & manage:** Press **`F5`** (or drag files from Finder onto the Frame pane) to copy, **`F3`/`Space`** to preview, **`F8`** to delete, and **`⏻ Power…`** to gracefully power off or reboot the frame. FrameCommander automatically syncs AiMor's database, thumbnails, and video entries after transfers and deletions.
+
+---
 
 ## Features
 
 - **Dual-Pane Layout:** Local Mac filesystem on the left, Photo Frame filesystem (via `adb`) on the right, with active-pane highlighting and dynamic copy/move direction indicators.
-- **Quick-Jump Storage Bar:** Instant access to:
-  - **Pictures** (`/sdcard/Pictures`)
-  - **Wi-Fi Photos (AiMor)** (`/sdcard/aimor/image`)
-  - **Internal Storage** (`/sdcard`)
-  - **External SD Card & USB Drives** (auto-detected via `sm list-volumes public` and `/storage/*` / `/mnt/media_rw/*`)
+- **Quick-Jump Storage Bar:** Instant access to **Pictures** (`/sdcard/Pictures`), **Wi-Fi Photos** (`/sdcard/aimor/image`), **Internal Storage** (`/sdcard`), and auto-detected **External SD Card / USB Drives**.
 - **Live Photo & Video Preview (`F3` / `Space`):** Collapsible preview panel for both local Mac files and frame photos, showing image dimensions/aspect ratio, or video thumbnail, duration, resolution, codec, and a warning if a local video uses a codec unsupported by the PF1001 (e.g. VP9/HEVC/AV1 instead of H.264).
-- **Optional 1280×800 Photo Resize:** Toggleable option to automatically downscale oversized photos and convert HEIC/TIFF/WebP to frame-native 1280×800 JPEG (preserving aspect ratio and EXIF orientation) when copying to the frame.
-- **USB & Persistent Wi-Fi ADB (with Auto-Find):** Works over USB or wireless ADB (`IP:5555`). Click **Wi-Fi…** (`⌘K`) to:
-  - **Enable Persistent Wi-Fi (USB):** One-time USB setup that sets `persist.adb.tcp.port=5555` and enables TCP port `5555` across reboots, so you can move the frame onto a wall charger and manage it completely wirelessly.
-  - **Connect / Auto-Find on Wi-Fi:** Connect by IP or scan your local private LAN subnets for port `5555` automatically (handy if DHCP changes the frame's IP after a reboot).
-- **Optional H.264 Video Transcoding (`ffmpeg`):** Toggleable **Transcode videos (H.264)** option in the toolbar that converts videos (including VP9/HEVC/AV1/MOV/MKV) to PF1001-compatible H.264 (Main@3.1, `yuv420p`, max 1280×800) + AAC MP4 with a live transcoding progress bar and Cancel support. Auto-detects `ffmpeg` (MacPorts `/opt/local/bin/ffmpeg`, Homebrew, `PATH`) and prompts you to locate the `ffmpeg` binary if not found (also configurable via **Commands → Set FFmpeg Executable…**).
+- **Optional 1280×800 Photo Resize:** Downscales oversized photos and converts HEIC/TIFF/WebP to frame-native 1280×800 JPEG (preserving aspect ratio and EXIF orientation) when copying to the frame.
+- **USB & Persistent Wi-Fi ADB (with Auto-Find):** One-click persistent Wi-Fi ADB setup over USB (`persist.adb.tcp.port=5555`), direct IP connect, and parallel LAN subnet auto-discovery for port `5555`.
+- **Optional H.264 Video Transcoding (`ffmpeg`):** Converts videos to PF1001-compatible H.264 (Main@3.1, `yuv420p`, max 1280×800) + AAC MP4 (`+faststart`) with live percentage progress and Cancel support. Auto-detects `ffmpeg` (MacPorts, Homebrew, `PATH`) or lets you pick the executable (**Commands → Set FFmpeg Executable…**).
 - **Graceful Power Control (`⏻ Power…`):** Safely shut down (`svc power shutdown`) or reboot (`svc power reboot`) the connected photo frame right from the toolbar or **Commands** menu.
-- **Auto AiMor Gallery & Video Sync + Drag-and-Drop:** Automatically cleans orphaned `/sdcard/aimor/thumbnail` files, prunes deleted rows from AiMor's `db_aimor.db` (`MEDIA_BEAN`), auto-registers H.264 `.mp4` videos from MediaStore into `MEDIA_BEAN` so they appear and play in AiMor Gallery, triggers Android's `MEDIA_SCANNER_SCAN_FILE`, and reloads the frame slideshow after copies/deletes/moves/renames (plus a manual **Sync Gallery** / `⌘S` button). Supports dragging files directly from Finder onto the Frame pane.
+- **Auto AiMor Gallery & Video Sync + Drag-and-Drop:** Automatically cleans orphaned `/sdcard/aimor/thumbnail` files, prunes deleted rows from AiMor's `db_aimor.db` (`MEDIA_BEAN`), auto-registers H.264 `.mp4` videos from MediaStore into `MEDIA_BEAN`, triggers Android's `MEDIA_SCANNER_SCAN_FILE`, and reloads the frame slideshow after copies/deletes/moves/renames (plus a manual **Sync Gallery** / `⌘S` button).
 
 ## Requirements
 
 - macOS 12.0+ (Intel x86_64)
-- `adb` (`android-platform-tools`, e.g. via MacPorts `sudo port install android-platform-tools` or Homebrew `brew install android-platform-tools`)
-- Photo frame connected via USB with ADB enabled
+- `adb` (`android-platform-tools`)
+- `ffmpeg` *(optional, only required for on-the-fly H.264 video transcoding)*
 
-## Usage
+## Build from Source
 
-### Run Prebuilt App
-The compiled app bundle is included at `build/FrameCommander.app`. Copy it to `~/Applications` or `/Applications` and open it.
-
-### Build from Source
 ```bash
 ./build.sh
 ```
@@ -43,12 +69,12 @@ This compiles the Swift/AppKit sources, generates `AppIcon.icns`, packages `buil
 | `Tab` | Switch active pane |
 | `Enter` / Double-click | Open folder or preview photo |
 | `Backspace` / `⌘↑` | Go to parent folder (`..`) |
-| `Space` / `F3` / `⌘P` | Toggle / update photo preview |
+| `Space` / `F3` / `⌘P` | Toggle / update photo & video preview |
 | `F5` | Copy selected files/folders to the other pane |
 | `F6` | Move selected files/folders to the other pane |
 | `F7` / `⌘N` | Create new folder |
 | `F2` | Rename selected item |
 | `F8` / `⌘⌫` | Delete selected items |
 | `⌘R` | Refresh both panes & rescan frame storage |
-| `⌘K` | Connect via Wi-Fi / Auto-Find frame on LAN |
+| `⌘K` | Connect via Wi-Fi / Auto-Find / Persistent Wi-Fi setup |
 | `⌘S` | Sync AiMor Gallery & reload frame slideshow |
