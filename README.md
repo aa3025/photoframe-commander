@@ -12,7 +12,7 @@ A native macOS Total Commander-style dual-pane file manager for Android-based di
   - **External SD Card & USB Drives** (auto-detected via `sm list-volumes public` and `/storage/*` / `/mnt/media_rw/*`)
 - **Live Photo Preview (`F3` / `Space`):** Collapsible preview panel for both local Mac photos and photos stored on the frame, showing image dimensions, aspect ratio, file size, and an **Open in Preview** button.
 - **Optional 1280×800 Photo Resize:** Toggleable option to automatically downscale oversized photos and convert HEIC/TIFF/WebP to frame-native 1280×800 JPEG (preserving aspect ratio and EXIF orientation) when copying to the frame.
-- **Auto MediaScanner & Drag-and-Drop:** Triggers Android's `MEDIA_SCANNER_SCAN_FILE` broadcast after pushing or deleting files; supports dragging files directly from Finder onto the Frame pane.
+- **Auto AiMor Gallery Sync & Drag-and-Drop:** Automatically cleans orphaned `/sdcard/aimor/thumbnail` files, prunes deleted rows from AiMor's `db_aimor.db` (`MEDIA_BEAN`), triggers Android's `MEDIA_SCANNER_SCAN_FILE`, and reloads the frame slideshow after copies/deletes/moves/renames (plus a manual **Sync Gallery** / `⌘S` button). Supports dragging files directly from Finder onto the Frame pane.
 
 ## Requirements
 

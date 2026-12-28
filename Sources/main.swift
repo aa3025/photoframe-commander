@@ -42,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let cmdMenuItem = NSMenuItem()
         let cmdMenu = NSMenu(title: "Commands")
         cmdMenu.addItem(withTitle: "Refresh Both Panes", action: #selector(cmdRefresh), keyEquivalent: "r")
+        cmdMenu.addItem(withTitle: "Sync Frame Gallery", action: #selector(cmdSyncGallery), keyEquivalent: "s")
         cmdMenu.addItem(withTitle: "Toggle Photo Preview", action: #selector(cmdTogglePreview), keyEquivalent: "p")
         cmdMenu.addItem(.separator())
         cmdMenu.addItem(withTitle: "Copy Selected (F5)", action: #selector(cmdCopy), keyEquivalent: "")
@@ -64,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func cmdRefresh() { mainWindowController?.refreshAll() }
+    @objc private func cmdSyncGallery() { mainWindowController?.syncGalleryClicked() }
     @objc private func cmdTogglePreview() { mainWindowController?.togglePreviewAction() }
     @objc private func cmdCopy() { mainWindowController?.copyAction() }
     @objc private func cmdMove() { mainWindowController?.moveAction() }

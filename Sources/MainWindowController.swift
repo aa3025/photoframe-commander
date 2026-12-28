@@ -14,6 +14,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
     private let resizeCheckbox = NSButton(checkboxWithTitle: "Resize photos to 1280×800 on copy", target: nil, action: nil)
     private let hiddenCheckbox = NSButton(checkboxWithTitle: "Hidden", target: nil, action: nil)
     private let previewToggleButton = NSButton(title: "Preview (F3)", target: nil, action: nil)
+    private let syncGalleryButton = NSButton(title: "Sync Gallery", target: nil, action: nil)
     private let refreshAllButton = NSButton(title: "Refresh (⌘R)", target: nil, action: nil)
 
     // Transfer progress bar
@@ -114,6 +115,13 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
         previewToggleButton.action = #selector(togglePreviewAction)
         previewToggleButton.translatesAutoresizingMaskIntoConstraints = false
 
+        syncGalleryButton.bezelStyle = .rounded
+        syncGalleryButton.controlSize = .regular
+        syncGalleryButton.toolTip = "Prune deleted photos/thumbnails from AiMor's database and reload the frame slideshow."
+        syncGalleryButton.target = self
+        syncGalleryButton.action = #selector(syncGalleryClicked)
+        syncGalleryButton.translatesAutoresizingMaskIntoConstraints = false
+
         refreshAllButton.bezelStyle = .rounded
         refreshAllButton.controlSize = .regular
         refreshAllButton.target = self
@@ -125,6 +133,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
         topBar.addSubview(resizeCheckbox)
         topBar.addSubview(hiddenCheckbox)
         topBar.addSubview(previewToggleButton)
+        topBar.addSubview(syncGalleryButton)
         topBar.addSubview(refreshAllButton)
 
         // Panes split view (Left Mac | Right Frame)
@@ -212,7 +221,10 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
             refreshAllButton.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -12),
             refreshAllButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
 
-            previewToggleButton.trailingAnchor.constraint(equalTo: refreshAllButton.leadingAnchor, constant: -8),
+            syncGalleryButton.trailingAnchor.constraint(equalTo: refreshAllButton.leadingAnchor, constant: -8),
+            syncGalleryButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+
+            previewToggleButton.trailingAnchor.constraint(equalTo: syncGalleryButton.leadingAnchor, constant: -8),
             previewToggleButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
 
             hiddenCheckbox.trailingAnchor.constraint(equalTo: previewToggleButton.leadingAnchor, constant: -12),
@@ -285,7 +297,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
         DispatchQueue.global(qos: .utility).async { [weak self] in
             do {
                 let device = try ADBClient.shared.detectDevice()
-                let storages = device.map { ADBClient.shared.listStorages(serial: $0.serial) } ?? []
+                let storages = device.map { ADBClient.shared.listStorages(serial: $0.serial, useSM: initialLoad) } ?? []
 
                 DispatchQueue.main.async {
                     guard let self = self else { return }
@@ -330,6 +342,33 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
     @objc func refreshAll() {
         macPane.reload()
         pollDevice(initialLoad: true)
+    }
+
+    @objc func syncGalleryClicked() {
+        guard !isTransferring else { return }
+        guard let serial = connectedDevice?.serial else {
+            showError("No photo frame connected.")
+            return
+        }
+        isTransferring = true
+        progressContainer.isHidden = false
+        progressIndicator.isIndeterminate = true
+        progressIndicator.startAnimation(nil)
+        progressLabel.stringValue = "Syncing AiMor gallery & reloading frame slideshow…"
+        setControlsEnabled(false)
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            ADBClient.shared.syncAiMorGallery(serial: serial)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.progressIndicator.stopAnimation(nil)
+                self.progressIndicator.isIndeterminate = false
+                self.progressContainer.isHidden = true
+                self.isTransferring = false
+                self.setControlsEnabled(true)
+                self.framePane.reload()
+            }
+        }
     }
 
     @objc func toggleHiddenFiles() {
@@ -480,6 +519,16 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
                 }
             }
 
+            if sourceSide == .mac || move {
+                DispatchQueue.main.async {
+                    self?.progressLabel.stringValue = "Syncing frame gallery…"
+                    self?.progressIndicator.doubleValue = 1.0
+                }
+                // Give MediaScanner a moment to index newly pushed files before refreshing AiMor
+                Thread.sleep(forTimeInterval: 0.8)
+                ADBClient.shared.syncAiMorGallery(serial: serial)
+            }
+
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.isTransferring = false
@@ -586,6 +635,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 do {
                     try ADBClient.shared.rename(serial: serial, oldPath: item.path, newPath: newPath)
+                    ADBClient.shared.syncAiMorGallery(serial: serial)
                     DispatchQueue.main.async {
                         self?.framePane.reload(selectItemNamed: newName)
                     }
@@ -653,6 +703,14 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
                 }
             }
 
+            if side == .frame, let serial = serial {
+                DispatchQueue.main.async {
+                    self?.progressLabel.stringValue = "Syncing frame gallery…"
+                    self?.progressIndicator.doubleValue = 1.0
+                }
+                ADBClient.shared.syncAiMorGallery(serial: serial)
+            }
+
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.isTransferring = false
@@ -667,7 +725,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
     }
 
     private func setControlsEnabled(_ enabled: Bool) {
-        for btn in [f2Button, f3Button, f5Button, f6Button, f7Button, f8Button, refreshAllButton] {
+        for btn in [f2Button, f3Button, f5Button, f6Button, f7Button, f8Button, syncGalleryButton, refreshAllButton] {
             btn.isEnabled = enabled
         }
     }

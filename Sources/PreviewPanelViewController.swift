@@ -1,4 +1,5 @@
 import Cocoa
+import UniformTypeIdentifiers
 
 final class PreviewPanelViewController: NSViewController {
     private let headerLabel = NSTextField(labelWithString: "Quick Preview")
@@ -164,7 +165,8 @@ final class PreviewPanelViewController: NSViewController {
         if !entry.isImage {
             currentPreviewURL = side == .mac ? URL(fileURLWithPath: entry.path) : nil
             spinner.stopAnimation(nil)
-            imageView.image = NSWorkspace.shared.icon(forFileType: entry.fileExtension)
+            let utType = UTType(filenameExtension: entry.fileExtension) ?? .data
+            imageView.image = NSWorkspace.shared.icon(for: utType)
             placeholderLabel.isHidden = true
             metaLabel.stringValue = baseMeta.joined(separator: "\n")
             openExternalButton.isEnabled = (currentPreviewURL != nil)

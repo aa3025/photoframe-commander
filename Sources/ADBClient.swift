@@ -138,16 +138,18 @@ final class ADBClient {
         return nil
     }
 
-    func listStorages(serial: String) -> [FrameStorage] {
+    func listStorages(serial: String, useSM: Bool = true) -> [FrameStorage] {
         var storages: [FrameStorage] = [
             FrameStorage(id: "pictures", label: "Pictures", path: "/sdcard/Pictures", kind: .internalPictures, isAvailable: true),
             FrameStorage(id: "aimor", label: "Wi-Fi Photos", path: "/sdcard/aimor/image", kind: .wifiPhotos, isAvailable: true),
             FrameStorage(id: "internal", label: "Internal (/sdcard)", path: "/sdcard", kind: .internalRoot, isAvailable: true)
         ]
 
-        // Discover mounted external SD cards or USB drives on Android 6 (sm list-volumes + /storage + /mnt/media_rw + /mnt/extsd)
+        // Discover mounted external SD cards or USB drives on Android 6.
+        // Only invoke `sm` (which spawns an ART VM) on initial connect / manual refresh.
+        let smLine = useSM ? "sm list-volumes public 2>/dev/null" : ""
         let script = """
-        sm list-volumes public 2>/dev/null
+        \(smLine)
         echo "---STORAGE---"
         for d in /storage/* /mnt/media_rw/* /mnt/extsd /mnt/usbhost*; do
           [ -d "$d" ] || continue
@@ -356,6 +358,18 @@ final class ADBClient {
         if res.status != 0 {
             throw ADBError.commandFailed(res.stderr.isEmpty ? res.stdout : res.stderr)
         }
+
+        // If deleting from /sdcard/aimor/image, also remove matching thumbnail in /sdcard/aimor/thumbnail
+        let canonical = canonicalEmulatedPath(remotePath)
+        if canonical.hasPrefix("/storage/emulated/0/aimor/image/") {
+            let fileName = (canonical as NSString).lastPathComponent
+            let thumbPath = "/storage/emulated/0/aimor/thumbnail/\(fileName).jpg"
+            let qThumb = Formatters.shellQuote(thumbPath)
+            _ = try? runADB(["shell", "rm -f \(qThumb)"], serial: serial)
+            removeFromMediaStore(serial: serial, canonicalPath: thumbPath)
+        }
+
+        removeFromMediaStore(serial: serial, canonicalPath: canonical)
         triggerMediaScan(serial: serial, remotePath: remotePath)
     }
 
@@ -366,12 +380,74 @@ final class ADBClient {
         if res.status != 0 {
             throw ADBError.commandFailed(res.stderr.isEmpty ? res.stdout : res.stderr)
         }
+        removeFromMediaStore(serial: serial, canonicalPath: canonicalEmulatedPath(oldPath))
         triggerMediaScan(serial: serial, remotePath: oldPath)
         triggerMediaScan(serial: serial, remotePath: newPath)
     }
 
+    func canonicalEmulatedPath(_ path: String) -> String {
+        if path == "/sdcard" {
+            return "/storage/emulated/0"
+        }
+        if path.hasPrefix("/sdcard/") {
+            return "/storage/emulated/0/" + path.dropFirst("/sdcard/".count)
+        }
+        return path
+    }
+
+    func removeFromMediaStore(serial: String, canonicalPath: String) {
+        let sqlSafe = canonicalPath.replacingOccurrences(of: "'", with: "''")
+        let whereClause = "_data='\(sqlSafe)' OR _data LIKE '\(sqlSafe)/%'"
+        let qWhere = Formatters.shellQuote(whereClause)
+        _ = try? runADB(
+            ["shell", "content delete --uri content://media/external/file --where \(qWhere) 2>/dev/null"],
+            serial: serial
+        )
+    }
+
+    /// Keeps AiMor's internal SQLite database (`db_aimor.db`), thumbnail cache, and live slideshow
+    /// in sync after files are pushed, deleted, moved, or renamed on the frame.
+    func syncAiMorGallery(serial: String) {
+        let script = """
+        # 1. Remove orphaned AiMor thumbnails whose source image no longer exists
+        for t in /sdcard/aimor/thumbnail/*.jpg; do
+          [ -f "$t" ] || continue
+          base="${t##*/}"
+          img="/sdcard/aimor/image/${base%.jpg}"
+          if [ ! -f "$img" ]; then
+            rm -f "$t"
+          fi
+        done
+
+        # 2. Clean stale MediaStore entries for missing aimor thumbnails
+        content query --uri content://media/external/file --projection _data --where "_data LIKE '%/aimor/thumbnail/%'" 2>/dev/null | \
+        sed -n 's/.*_data=//p' | while read -r p; do
+          p="${p%% *}"
+          if [ -n "$p" ] && [ ! -f "$p" ]; then
+            content delete --uri content://media/external/file --where "_data='$p'" >/dev/null 2>&1
+          fi
+        done
+
+        # 3. Stop AiMor, prune MEDIA_BEAN rows pointing to missing files, fix DB ownership, and relaunch
+        DB="/data/data/com.efercro.os.aimor/databases/db_aimor.db"
+        if [ -f "$DB" ] && [ -x /system/xbin/sqlite3 ]; then
+          am force-stop com.efercro.os.aimor
+          sleep 1
+          /system/xbin/sqlite3 "$DB" "SELECT _id, MEDIA_PATH FROM MEDIA_BEAN;" | while IFS="|" read -r id path; do
+            if [ -n "$path" ] && [ ! -f "$path" ]; then
+              /system/xbin/sqlite3 "$DB" "DELETE FROM MEDIA_BEAN WHERE _id=$id;"
+            fi
+          done
+          chown system:system /data/data/com.efercro.os.aimor/databases/db_aimor.db* 2>/dev/null || true
+          am start -n com.efercro.os.aimor/cn.nineox.robot.aimor.activity.MainActivity >/dev/null 2>&1
+        fi
+        """
+        _ = try? runADB(["shell", script], serial: serial)
+    }
+
     func triggerMediaScan(serial: String, remotePath: String) {
-        let escaped = remotePath.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? remotePath
+        let canonical = canonicalEmulatedPath(remotePath)
+        let escaped = canonical.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? canonical
         let qUri = Formatters.shellQuote("file://\(escaped)")
         _ = try? runADB(
             ["shell", "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d \(qUri)"],
