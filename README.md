@@ -1,0 +1,47 @@
+# FrameCommander
+
+A native macOS Total Commander-style dual-pane file manager for Android-based digital photo frames (built and tested for the **PF1001 / AEEZO Allwinner Android 6.0.1** frame running **AiMor** over USB ADB).
+
+## Features
+
+- **Dual-Pane Layout:** Local Mac filesystem on the left, Photo Frame filesystem (via `adb`) on the right, with active-pane highlighting and dynamic copy/move direction indicators.
+- **Quick-Jump Storage Bar:** Instant access to:
+  - **Pictures** (`/sdcard/Pictures`)
+  - **Wi-Fi Photos (AiMor)** (`/sdcard/aimor/image`)
+  - **Internal Storage** (`/sdcard`)
+  - **External SD Card & USB Drives** (auto-detected via `sm list-volumes public` and `/storage/*` / `/mnt/media_rw/*`)
+- **Live Photo Preview (`F3` / `Space`):** Collapsible preview panel for both local Mac photos and photos stored on the frame, showing image dimensions, aspect ratio, file size, and an **Open in Preview** button.
+- **Optional 1280×800 Photo Resize:** Toggleable option to automatically downscale oversized photos and convert HEIC/TIFF/WebP to frame-native 1280×800 JPEG (preserving aspect ratio and EXIF orientation) when copying to the frame.
+- **Auto MediaScanner & Drag-and-Drop:** Triggers Android's `MEDIA_SCANNER_SCAN_FILE` broadcast after pushing or deleting files; supports dragging files directly from Finder onto the Frame pane.
+
+## Requirements
+
+- macOS 12.0+ (Intel x86_64)
+- `adb` (`android-platform-tools`, e.g. via MacPorts `sudo port install android-platform-tools` or Homebrew `brew install android-platform-tools`)
+- Photo frame connected via USB with ADB enabled
+
+## Usage
+
+### Run Prebuilt App
+The compiled app bundle is included at `build/FrameCommander.app`. Copy it to `~/Applications` or `/Applications` and open it.
+
+### Build from Source
+```bash
+./build.sh
+```
+This compiles the Swift/AppKit sources, generates `AppIcon.icns`, packages `build/FrameCommander.app`, ad-hoc signs it, and installs a copy to `~/Applications/FrameCommander.app`.
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `Tab` | Switch active pane |
+| `Enter` / Double-click | Open folder or preview photo |
+| `Backspace` / `⌘↑` | Go to parent folder (`..`) |
+| `Space` / `F3` / `⌘P` | Toggle / update photo preview |
+| `F5` | Copy selected files/folders to the other pane |
+| `F6` | Move selected files/folders to the other pane |
+| `F7` / `⌘N` | Create new folder |
+| `F2` | Rename selected item |
+| `F8` / `⌘⌫` | Delete selected items |
+| `⌘R` | Refresh both panes & rescan frame storage |

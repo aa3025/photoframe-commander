@@ -1,0 +1,398 @@
+import Foundation
+
+enum ADBError: LocalizedError {
+    case adbNotFound
+    case noDeviceConnected
+    case commandFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .adbNotFound:
+            return "Could not find `adb`. Please install android-platform-tools (e.g. via MacPorts or Homebrew)."
+        case .noDeviceConnected:
+            return "No Android photo frame connected over USB."
+        case .commandFailed(let msg):
+            return msg.isEmpty ? "ADB command failed." : msg
+        }
+    }
+}
+
+struct CommandResult {
+    let status: Int32
+    let stdout: String
+    let stderr: String
+}
+
+final class ADBClient {
+    static let shared = ADBClient()
+
+    private let previewCacheDir: URL
+
+    init() {
+        previewCacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FrameCommanderPreviewCache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: previewCacheDir, withIntermediateDirectories: true)
+    }
+
+    func findADBPath() -> String? {
+        let candidates = [
+            "/opt/local/bin/adb",
+            "/opt/homebrew/bin/adb",
+            "/usr/local/bin/adb",
+            NSHomeDirectory() + "/Library/Android/sdk/platform-tools/adb",
+            NSHomeDirectory() + "/.local/bin/adb"
+        ]
+        for path in candidates {
+            if FileManager.default.isExecutableFile(atPath: path) {
+                return path
+            }
+        }
+        if let envPath = ProcessInfo.processInfo.environment["PATH"] {
+            for dir in envPath.split(separator: ":") {
+                let candidate = String(dir) + "/adb"
+                if FileManager.default.isExecutableFile(atPath: candidate) {
+                    return candidate
+                }
+            }
+        }
+        return nil
+    }
+
+    func runADB(_ arguments: [String], serial: String? = nil) throws -> CommandResult {
+        guard let adbPath = findADBPath() else {
+            throw ADBError.adbNotFound
+        }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: adbPath)
+        var fullArgs: [String] = []
+        if let serial = serial {
+            fullArgs += ["-s", serial]
+        }
+        fullArgs += arguments
+        process.arguments = fullArgs
+
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+
+        // Drain stdout and stderr concurrently to avoid pipe buffer deadlocks
+        var outData = Data()
+        var errData = Data()
+        let group = DispatchGroup()
+
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+
+        try process.run()
+        process.waitUntilExit()
+        group.wait()
+
+        let stdout = String(data: outData, encoding: .utf8) ?? ""
+        let stderr = String(data: errData, encoding: .utf8) ?? ""
+        return CommandResult(status: process.terminationStatus, stdout: stdout, stderr: stderr)
+    }
+
+    func detectDevice() throws -> DeviceInfo? {
+        let res = try runADB(["devices", "-l"])
+        let lines = res.stdout
+            .replacingOccurrences(of: "\r", with: "")
+            .components(separatedBy: "\n")
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("List of devices") || trimmed.hasPrefix("*") {
+                continue
+            }
+            let parts = trimmed.split(whereSeparator: { $0.isWhitespace })
+            guard parts.count >= 2, parts[1] == "device" else { continue }
+
+            let serial = String(parts[0])
+            var model = "Android Frame"
+            var product = ""
+            for token in parts.dropFirst(2) {
+                if token.hasPrefix("model:") {
+                    model = String(token.dropFirst("model:".count))
+                } else if token.hasPrefix("product:") {
+                    product = String(token.dropFirst("product:".count))
+                }
+            }
+
+            let verRes = try? runADB(["shell", "getprop ro.build.version.release"], serial: serial)
+            let version = verRes?.stdout
+                .replacingOccurrences(of: "\r", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+            return DeviceInfo(serial: serial, model: model, androidVersion: version, product: product)
+        }
+        return nil
+    }
+
+    func listStorages(serial: String) -> [FrameStorage] {
+        var storages: [FrameStorage] = [
+            FrameStorage(id: "pictures", label: "Pictures", path: "/sdcard/Pictures", kind: .internalPictures, isAvailable: true),
+            FrameStorage(id: "aimor", label: "Wi-Fi Photos", path: "/sdcard/aimor/image", kind: .wifiPhotos, isAvailable: true),
+            FrameStorage(id: "internal", label: "Internal (/sdcard)", path: "/sdcard", kind: .internalRoot, isAvailable: true)
+        ]
+
+        // Discover mounted external SD cards or USB drives on Android 6 (sm list-volumes + /storage + /mnt/media_rw + /mnt/extsd)
+        let script = """
+        sm list-volumes public 2>/dev/null
+        echo "---STORAGE---"
+        for d in /storage/* /mnt/media_rw/* /mnt/extsd /mnt/usbhost*; do
+          [ -d "$d" ] || continue
+          b="${d##*/}"
+          case "$b" in emulated|self|usbotg|.) continue ;; esac
+          if [ -r "$d" ]; then echo "$d"; fi
+        done
+        """
+
+        var foundExternalPaths: [(label: String, path: String, kind: FrameStorage.Kind)] = []
+        var seenUUIDs: Set<String> = []
+
+        if let res = try? runADB(["shell", script], serial: serial), res.status == 0 {
+            let output = res.stdout.replacingOccurrences(of: "\r", with: "")
+            let sections = output.components(separatedBy: "---STORAGE---")
+
+            if let smSection = sections.first {
+                for line in smSection.components(separatedBy: "\n") {
+                    let parts = line.split(whereSeparator: { $0.isWhitespace })
+                    // e.g. "public:179,65 mounted 1234-5678"
+                    if parts.count >= 3 && parts[1] == "mounted" {
+                        let volId = String(parts[0])
+                        let uuid = String(parts[2])
+                        if uuid != "null" && !seenUUIDs.contains(uuid) {
+                            seenUUIDs.insert(uuid)
+                            let isUSB = volId.contains("8,")
+                            let path = "/storage/\(uuid)"
+                            let label = isUSB ? "USB (\(uuid))" : "SD Card (\(uuid))"
+                            foundExternalPaths.append((label, path, isUSB ? .usbDrive : .externalSD))
+                        }
+                    }
+                }
+            }
+
+            if sections.count > 1 {
+                for rawLine in sections[1].components(separatedBy: "\n") {
+                    let path = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !path.isEmpty else { continue }
+                    let base = (path as NSString).lastPathComponent
+                    if seenUUIDs.contains(base) { continue }
+                    // Avoid duplicating /mnt/media_rw/<uuid> if /storage/<uuid> already found
+                    if path.hasPrefix("/mnt/media_rw/") && seenUUIDs.contains(base) { continue }
+                    seenUUIDs.insert(base)
+                    let isUSB = base.lowercased().contains("usb")
+                    let label = isUSB ? "USB (\(base))" : "SD Card (\(base))"
+                    foundExternalPaths.append((label, path, isUSB ? .usbDrive : .externalSD))
+                }
+            }
+        }
+
+        if foundExternalPaths.isEmpty {
+            storages.append(
+                FrameStorage(id: "sd-none", label: "SD Card (not inserted)", path: "/storage", kind: .externalSD, isAvailable: false)
+            )
+        } else {
+            for item in foundExternalPaths {
+                storages.append(
+                    FrameStorage(id: "ext-\(item.path)", label: item.label, path: item.path, kind: item.kind, isAvailable: true)
+                )
+            }
+        }
+
+        return storages
+    }
+
+    func diskUsage(serial: String, path: String) -> DiskUsageInfo? {
+        let qPath = Formatters.shellQuote(path)
+        guard let res = try? runADB(["shell", "df \(qPath) 2>/dev/null"], serial: serial),
+              res.status == 0 else {
+            return nil
+        }
+        let lines = res.stdout
+            .replacingOccurrences(of: "\r", with: "")
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("Filesystem") }
+
+        guard let line = lines.last else { return nil }
+        let parts = line.split(whereSeparator: { $0.isWhitespace })
+        // Android 6 toolbox df: Filesystem Size Used Free Blksize
+        if parts.count >= 4 {
+            return DiskUsageInfo(total: String(parts[1]), free: String(parts[3]))
+        }
+        return nil
+    }
+
+    func listDirectory(serial: String, path: String, showHidden: Bool) throws -> [FileEntry] {
+        let cleanPath = path.isEmpty ? "/" : path
+        let qPath = Formatters.shellQuote(cleanPath)
+
+        let globExpr = showHidden ? "\"$DIR\"/* \"$DIR\"/.*" : "\"$DIR\"/*"
+        let script = """
+        DIR=\(qPath)
+        [ -d "$DIR" ] || { echo "__NOT_A_DIR__"; exit 1; }
+        for f in \(globExpr); do
+          [ -e "$f" ] || [ -L "$f" ] || continue
+          b="${f##*/}"
+          [ "$b" = "." ] || [ "$b" = ".." ] && continue
+          if [ -d "$f" ]; then t="D"; else t="F"; fi
+          stat -L -c "${t}|%s|%Y|%n" "$f" 2>/dev/null || stat -c "${t}|%s|%Y|%n" "$f" 2>/dev/null
+        done
+        """
+
+        let res = try runADB(["shell", script], serial: serial)
+        let out = res.stdout.replacingOccurrences(of: "\r", with: "")
+        if out.contains("__NOT_A_DIR__") {
+            throw ADBError.commandFailed("Directory not found on frame: \(cleanPath)")
+        }
+
+        var entries: [FileEntry] = []
+        for line in out.components(separatedBy: "\n") {
+            guard !line.isEmpty else { continue }
+            // Split into at most 4 fields: type|size|mtime|fullpath (so '|' in filenames is preserved)
+            let parts = line.split(separator: "|", maxSplits: 3, omittingEmptySubsequences: false)
+            guard parts.count == 4 else { continue }
+            let isDir = (parts[0] == "D")
+            let size = Int64(parts[1]) ?? 0
+            let mtime = Double(parts[2])
+            let rawFullPath = String(parts[3])
+            // Normalize double slashes like //sdcard
+            let fullPath = rawFullPath.replacingOccurrences(of: "//", with: "/")
+            let name = (fullPath as NSString).lastPathComponent
+            if name.isEmpty || name == "." || name == ".." { continue }
+            let date = mtime.map { Date(timeIntervalSince1970: $0) }
+            entries.append(FileEntry(name: name, path: fullPath, isDirectory: isDir, size: size, modifiedDate: date))
+        }
+        return entries
+    }
+
+    func push(serial: String, localURL: URL, remoteDir: String, resizeImages: Bool) throws {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: localURL.path, isDirectory: &isDir) else {
+            throw ADBError.commandFailed("Local file not found: \(localURL.path)")
+        }
+
+        if isDir.boolValue {
+            // Create destination subfolder and push recursively
+            let destSubdir = Formatters.joinPOSIX(remoteDir, localURL.lastPathComponent)
+            try mkdir(serial: serial, remotePath: destSubdir)
+
+            let children = try FileManager.default.contentsOfDirectory(
+                at: localURL,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            )
+            for child in children {
+                try push(serial: serial, localURL: child, remoteDir: destSubdir, resizeImages: resizeImages)
+            }
+            return
+        }
+
+        var tempToCleanup: URL?
+        let sourcePath: String
+        let destName: String
+
+        if resizeImages, let prepared = ImageResizer.prepareForFrameIfNeeded(sourceURL: localURL) {
+            sourcePath = prepared.url.path
+            destName = prepared.destName
+            tempToCleanup = prepared.url
+        } else {
+            sourcePath = localURL.path
+            destName = localURL.lastPathComponent
+        }
+
+        defer {
+            if let temp = tempToCleanup {
+                try? FileManager.default.removeItem(at: temp)
+            }
+        }
+
+        let remoteTarget = Formatters.joinPOSIX(remoteDir, destName)
+        let res = try runADB(["push", sourcePath, remoteTarget], serial: serial)
+        if res.status != 0 {
+            throw ADBError.commandFailed(res.stderr.isEmpty ? res.stdout : res.stderr)
+        }
+
+        // Notify Android MediaScanner so the frame gallery discovers the photo immediately
+        triggerMediaScan(serial: serial, remotePath: remoteTarget)
+    }
+
+    func pull(serial: String, remotePath: String, localDir: URL) throws {
+        let name = (remotePath as NSString).lastPathComponent
+        let destURL = localDir.appendingPathComponent(name)
+        let res = try runADB(["pull", remotePath, destURL.path], serial: serial)
+        if res.status != 0 {
+            throw ADBError.commandFailed(res.stderr.isEmpty ? res.stdout : res.stderr)
+        }
+    }
+
+    func mkdir(serial: String, remotePath: String) throws {
+        let q = Formatters.shellQuote(remotePath)
+        let res = try runADB(["shell", "mkdir -p \(q)"], serial: serial)
+        if res.status != 0 {
+            throw ADBError.commandFailed(res.stderr.isEmpty ? res.stdout : res.stderr)
+        }
+    }
+
+    func delete(serial: String, remotePath: String) throws {
+        // Safety guard against accidentally deleting root or /sdcard itself
+        let trimmed = remotePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !trimmed.isEmpty && trimmed != "sdcard" && trimmed != "storage" && trimmed != "system" && trimmed != "data" else {
+            throw ADBError.commandFailed("Refusing to delete protected path: \(remotePath)")
+        }
+        let q = Formatters.shellQuote(remotePath)
+        let res = try runADB(["shell", "rm -rf \(q)"], serial: serial)
+        if res.status != 0 {
+            throw ADBError.commandFailed(res.stderr.isEmpty ? res.stdout : res.stderr)
+        }
+        triggerMediaScan(serial: serial, remotePath: remotePath)
+    }
+
+    func rename(serial: String, oldPath: String, newPath: String) throws {
+        let qOld = Formatters.shellQuote(oldPath)
+        let qNew = Formatters.shellQuote(newPath)
+        let res = try runADB(["shell", "mv \(qOld) \(qNew)"], serial: serial)
+        if res.status != 0 {
+            throw ADBError.commandFailed(res.stderr.isEmpty ? res.stdout : res.stderr)
+        }
+        triggerMediaScan(serial: serial, remotePath: oldPath)
+        triggerMediaScan(serial: serial, remotePath: newPath)
+    }
+
+    func triggerMediaScan(serial: String, remotePath: String) {
+        let escaped = remotePath.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? remotePath
+        let qUri = Formatters.shellQuote("file://\(escaped)")
+        _ = try? runADB(
+            ["shell", "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d \(qUri)"],
+            serial: serial
+        )
+    }
+
+    func fetchPreviewFile(serial: String, entry: FileEntry) throws -> URL {
+        let mtimeInt = Int(entry.modifiedDate?.timeIntervalSince1970 ?? 0)
+        let safeHash = abs(entry.path.hashValue)
+        let ext = entry.fileExtension.isEmpty ? "bin" : entry.fileExtension
+        let cachedURL = previewCacheDir.appendingPathComponent("\(safeHash)_\(entry.size)_\(mtimeInt).\(ext)")
+
+        if FileManager.default.fileExists(atPath: cachedURL.path) {
+            return cachedURL
+        }
+
+        let res = try runADB(["pull", entry.path, cachedURL.path], serial: serial)
+        if res.status != 0 {
+            throw ADBError.commandFailed(res.stderr.isEmpty ? res.stdout : res.stderr)
+        }
+        return cachedURL
+    }
+}

@@ -1,0 +1,751 @@
+import Cocoa
+
+final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitViewDelegate {
+    private let macPane: FilePaneViewController
+    private let framePane: FilePaneViewController
+    private let previewPanel = PreviewPanelViewController()
+
+    private let mainSplitView = NSSplitView()
+    private let panesSplitView = NSSplitView()
+
+    // Top bar
+    private let deviceDot = NSTextField(labelWithString: "●")
+    private let deviceStatusLabel = NSTextField(labelWithString: "Checking USB photo frame…")
+    private let resizeCheckbox = NSButton(checkboxWithTitle: "Resize photos to 1280×800 on copy", target: nil, action: nil)
+    private let hiddenCheckbox = NSButton(checkboxWithTitle: "Hidden", target: nil, action: nil)
+    private let previewToggleButton = NSButton(title: "Preview (F3)", target: nil, action: nil)
+    private let refreshAllButton = NSButton(title: "Refresh (⌘R)", target: nil, action: nil)
+
+    // Transfer progress bar
+    private let progressContainer = NSView()
+    private let progressLabel = NSTextField(labelWithString: "")
+    private let progressIndicator = NSProgressIndicator()
+    private let cancelTransferButton = NSButton(title: "Cancel", target: nil, action: nil)
+
+    // Bottom Total Commander function-key bar
+    private let f2Button = NSButton(title: "F2 Rename", target: nil, action: nil)
+    private let f3Button = NSButton(title: "F3 Preview", target: nil, action: nil)
+    private let f5Button = NSButton(title: "F5 Copy →", target: nil, action: nil)
+    private let f6Button = NSButton(title: "F6 Move →", target: nil, action: nil)
+    private let f7Button = NSButton(title: "F7 New Folder", target: nil, action: nil)
+    private let f8Button = NSButton(title: "F8 Delete", target: nil, action: nil)
+
+    private var activeSide: PaneSide = .mac {
+        didSet { updateActivePaneState() }
+    }
+    private var connectedDevice: DeviceInfo?
+    private var isPreviewVisible: Bool = false
+    private var isTransferring: Bool = false
+    private var cancelRequested: Bool = false
+    private var pollTimer: Timer?
+
+    init() {
+        let picturesPath = NSHomeDirectory() + "/Pictures"
+        let initialMacPath = FileManager.default.fileExists(atPath: picturesPath) ? picturesPath : NSHomeDirectory()
+        self.macPane = FilePaneViewController(side: .mac, initialPath: initialMacPath)
+        self.framePane = FilePaneViewController(side: .frame, initialPath: "/sdcard/Pictures")
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1220, height: 740),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "FrameCommander — PF1001 Photo Frame File Manager"
+        window.minSize = NSSize(width: 860, height: 520)
+        window.center()
+
+        super.init(window: window)
+
+        macPane.delegate = self
+        framePane.delegate = self
+        previewPanel.onClose = { [weak self] in
+            self?.setPreviewVisible(false)
+        }
+
+        setupUI()
+        updateActivePaneState()
+        macPane.reload()
+        pollDevice(initialLoad: true)
+
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: true) { [weak self] _ in
+            self?.pollDevice(initialLoad: false)
+        }
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) not supported")
+    }
+
+    deinit {
+        pollTimer?.invalidate()
+    }
+
+    private func setupUI() {
+        guard let contentView = window?.contentView else { return }
+
+        // Top toolbar
+        let topBar = NSView()
+        topBar.wantsLayer = true
+        topBar.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        topBar.translatesAutoresizingMaskIntoConstraints = false
+
+        deviceDot.font = NSFont.systemFont(ofSize: 13)
+        deviceDot.textColor = .systemOrange
+        deviceDot.translatesAutoresizingMaskIntoConstraints = false
+
+        deviceStatusLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        deviceStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        resizeCheckbox.state = .off
+        resizeCheckbox.font = NSFont.systemFont(ofSize: 12)
+        resizeCheckbox.toolTip = "When copying Mac → Frame, downscales larger images and converts HEIC/TIFF/WebP to 1280×800 JPEG (preserving aspect ratio & orientation)."
+        resizeCheckbox.translatesAutoresizingMaskIntoConstraints = false
+
+        hiddenCheckbox.state = .off
+        hiddenCheckbox.font = NSFont.systemFont(ofSize: 12)
+        hiddenCheckbox.target = self
+        hiddenCheckbox.action = #selector(toggleHiddenFiles)
+        hiddenCheckbox.translatesAutoresizingMaskIntoConstraints = false
+
+        previewToggleButton.bezelStyle = .rounded
+        previewToggleButton.controlSize = .regular
+        previewToggleButton.target = self
+        previewToggleButton.action = #selector(togglePreviewAction)
+        previewToggleButton.translatesAutoresizingMaskIntoConstraints = false
+
+        refreshAllButton.bezelStyle = .rounded
+        refreshAllButton.controlSize = .regular
+        refreshAllButton.target = self
+        refreshAllButton.action = #selector(refreshAll)
+        refreshAllButton.translatesAutoresizingMaskIntoConstraints = false
+
+        topBar.addSubview(deviceDot)
+        topBar.addSubview(deviceStatusLabel)
+        topBar.addSubview(resizeCheckbox)
+        topBar.addSubview(hiddenCheckbox)
+        topBar.addSubview(previewToggleButton)
+        topBar.addSubview(refreshAllButton)
+
+        // Panes split view (Left Mac | Right Frame)
+        panesSplitView.isVertical = true
+        panesSplitView.dividerStyle = .thin
+        panesSplitView.delegate = self
+        panesSplitView.translatesAutoresizingMaskIntoConstraints = false
+        panesSplitView.addArrangedSubview(macPane.view)
+        panesSplitView.addArrangedSubview(framePane.view)
+
+        // Outer split view (Dual Panes | Collapsible Preview Panel)
+        mainSplitView.isVertical = true
+        mainSplitView.dividerStyle = .thin
+        mainSplitView.delegate = self
+        mainSplitView.translatesAutoresizingMaskIntoConstraints = false
+        mainSplitView.addArrangedSubview(panesSplitView)
+        mainSplitView.addArrangedSubview(previewPanel.view)
+        previewPanel.view.isHidden = true
+
+        // Progress overlay bar (hidden when idle)
+        progressContainer.wantsLayer = true
+        progressContainer.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+        progressContainer.isHidden = true
+        progressContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        progressLabel.font = NSFont.systemFont(ofSize: 12)
+        progressLabel.lineBreakMode = .byTruncatingMiddle
+        progressLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        progressIndicator.style = .bar
+        progressIndicator.isIndeterminate = false
+        progressIndicator.minValue = 0
+        progressIndicator.maxValue = 1
+        progressIndicator.translatesAutoresizingMaskIntoConstraints = false
+
+        cancelTransferButton.bezelStyle = .rounded
+        cancelTransferButton.controlSize = .small
+        cancelTransferButton.target = self
+        cancelTransferButton.action = #selector(cancelTransferClicked)
+        cancelTransferButton.translatesAutoresizingMaskIntoConstraints = false
+
+        progressContainer.addSubview(progressLabel)
+        progressContainer.addSubview(progressIndicator)
+        progressContainer.addSubview(cancelTransferButton)
+
+        // Bottom Total Commander Function-Key Bar
+        let fBar = NSStackView(views: [f2Button, f3Button, f5Button, f6Button, f7Button, f8Button])
+        fBar.orientation = .horizontal
+        fBar.distribution = .fillEqually
+        fBar.spacing = 6
+        fBar.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
+        fBar.translatesAutoresizingMaskIntoConstraints = false
+
+        for (btn, tag) in [(f2Button, 2), (f3Button, 3), (f5Button, 5), (f6Button, 6), (f7Button, 7), (f8Button, 8)] {
+            btn.bezelStyle = .rounded
+            btn.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+            btn.tag = tag
+            btn.target = self
+            btn.action = #selector(functionKeyButtonClicked(_:))
+        }
+
+        let fBarContainer = NSView()
+        fBarContainer.wantsLayer = true
+        fBarContainer.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        fBarContainer.translatesAutoresizingMaskIntoConstraints = false
+        fBarContainer.addSubview(fBar)
+
+        contentView.addSubview(topBar)
+        contentView.addSubview(mainSplitView)
+        contentView.addSubview(progressContainer)
+        contentView.addSubview(fBarContainer)
+
+        NSLayoutConstraint.activate([
+            topBar.topAnchor.constraint(equalTo: contentView.topAnchor),
+            topBar.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            topBar.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            topBar.heightAnchor.constraint(equalToConstant: 40),
+
+            deviceDot.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 12),
+            deviceDot.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+
+            deviceStatusLabel.leadingAnchor.constraint(equalTo: deviceDot.trailingAnchor, constant: 6),
+            deviceStatusLabel.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+
+            refreshAllButton.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -12),
+            refreshAllButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+
+            previewToggleButton.trailingAnchor.constraint(equalTo: refreshAllButton.leadingAnchor, constant: -8),
+            previewToggleButton.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+
+            hiddenCheckbox.trailingAnchor.constraint(equalTo: previewToggleButton.leadingAnchor, constant: -12),
+            hiddenCheckbox.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+
+            resizeCheckbox.trailingAnchor.constraint(equalTo: hiddenCheckbox.leadingAnchor, constant: -14),
+            resizeCheckbox.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+
+            mainSplitView.topAnchor.constraint(equalTo: topBar.bottomAnchor),
+            mainSplitView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            mainSplitView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            mainSplitView.bottomAnchor.constraint(equalTo: progressContainer.topAnchor),
+
+            progressContainer.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            progressContainer.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            progressContainer.bottomAnchor.constraint(equalTo: fBarContainer.topAnchor),
+            progressContainer.heightAnchor.constraint(equalToConstant: 34),
+
+            progressLabel.leadingAnchor.constraint(equalTo: progressContainer.leadingAnchor, constant: 12),
+            progressLabel.centerYAnchor.constraint(equalTo: progressContainer.centerYAnchor),
+            progressLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
+
+            progressIndicator.leadingAnchor.constraint(equalTo: progressLabel.trailingAnchor, constant: 12),
+            progressIndicator.trailingAnchor.constraint(equalTo: cancelTransferButton.leadingAnchor, constant: -12),
+            progressIndicator.centerYAnchor.constraint(equalTo: progressContainer.centerYAnchor),
+
+            cancelTransferButton.trailingAnchor.constraint(equalTo: progressContainer.trailingAnchor, constant: -12),
+            cancelTransferButton.centerYAnchor.constraint(equalTo: progressContainer.centerYAnchor),
+
+            fBarContainer.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            fBarContainer.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            fBarContainer.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            fBarContainer.heightAnchor.constraint(equalToConstant: 40),
+
+            fBar.topAnchor.constraint(equalTo: fBarContainer.topAnchor),
+            fBar.bottomAnchor.constraint(equalTo: fBarContainer.bottomAnchor),
+            fBar.leadingAnchor.constraint(equalTo: fBarContainer.leadingAnchor),
+            fBar.trailingAnchor.constraint(equalTo: fBarContainer.trailingAnchor)
+        ])
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.panesSplitView.setPosition(self.panesSplitView.bounds.width / 2.0, ofDividerAt: 0)
+            self.macPane.focusTable()
+        }
+    }
+
+    private var activePane: FilePaneViewController {
+        activeSide == .mac ? macPane : framePane
+    }
+
+    private var inactivePane: FilePaneViewController {
+        activeSide == .mac ? framePane : macPane
+    }
+
+    private func updateActivePaneState() {
+        macPane.setActive(activeSide == .mac)
+        framePane.setActive(activeSide == .frame)
+
+        let arrow = activeSide == .mac ? "→ Frame" : "← Mac"
+        f5Button.title = "F5 Copy \(arrow)"
+        f6Button.title = "F6 Move \(arrow)"
+    }
+
+    // MARK: - Device Detection
+
+    private func pollDevice(initialLoad: Bool) {
+        if isTransferring { return }
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            do {
+                let device = try ADBClient.shared.detectDevice()
+                let storages = device.map { ADBClient.shared.listStorages(serial: $0.serial) } ?? []
+
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    let previousSerial = self.connectedDevice?.serial
+                    self.connectedDevice = device
+                    self.framePane.deviceSerial = device?.serial
+
+                    if let dev = device {
+                        self.deviceDot.textColor = .systemGreen
+                        let verStr = dev.androidVersion.isEmpty ? "" : " (Android \(dev.androidVersion))"
+                        let hasSD = storages.contains { ($0.kind == .externalSD || $0.kind == .usbDrive) && $0.isAvailable }
+                        let sdBadge = hasSD ? " • SD Card Mounted" : ""
+                        self.deviceStatusLabel.stringValue = "Connected: \(dev.model)\(verStr) [\(dev.serial)]\(sdBadge)"
+                        self.framePane.updateFrameStorages(storages)
+
+                        if previousSerial != dev.serial || initialLoad {
+                            self.framePane.reload()
+                        }
+                    } else {
+                        self.deviceDot.textColor = .systemRed
+                        self.deviceStatusLabel.stringValue = "Frame disconnected — connect PF1001 via USB"
+                        if previousSerial != nil || initialLoad {
+                            self.framePane.reload()
+                        }
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.deviceDot.textColor = .systemRed
+                    self.deviceStatusLabel.stringValue = error.localizedDescription
+                    if initialLoad {
+                        self.framePane.reload()
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Toolbar & Menu Actions
+
+    @objc func refreshAll() {
+        macPane.reload()
+        pollDevice(initialLoad: true)
+    }
+
+    @objc func toggleHiddenFiles() {
+        let show = (hiddenCheckbox.state == .on)
+        macPane.showHiddenFiles = show
+        framePane.showHiddenFiles = show
+        macPane.reload()
+        framePane.reload()
+    }
+
+    @objc func togglePreviewAction() {
+        setPreviewVisible(!isPreviewVisible)
+    }
+
+    func setPreviewVisible(_ visible: Bool) {
+        isPreviewVisible = visible
+        previewPanel.view.isHidden = !visible
+        mainSplitView.adjustSubviews()
+        if visible {
+            let totalW = mainSplitView.bounds.width
+            if totalW > 500 {
+                mainSplitView.setPosition(totalW - 320, ofDividerAt: 0)
+            }
+            if let entry = activePane.primarySelectedEntry() {
+                previewPanel.preview(entry: entry, side: activeSide, deviceSerial: connectedDevice?.serial)
+            } else {
+                previewPanel.showEmpty()
+            }
+        }
+    }
+
+    @objc func switchPaneAction() {
+        activeSide = activeSide.opposite
+        activePane.focusTable()
+    }
+
+    @objc func copyAction() { performTransfer(move: false) }
+    @objc func moveAction() { performTransfer(move: true) }
+    @objc func newFolderAction() { performNewFolder() }
+    @objc func deleteAction() { performDelete() }
+    @objc func renameAction() { performRename() }
+
+    @objc private func functionKeyButtonClicked(_ sender: NSButton) {
+        handleFunctionKey(sender.tag)
+    }
+
+    @objc private func cancelTransferClicked() {
+        cancelRequested = true
+        progressLabel.stringValue = "Cancelling after current file…"
+    }
+
+    private func handleFunctionKey(_ fKey: Int) {
+        switch fKey {
+        case 2: performRename()
+        case 3:
+            if !isPreviewVisible {
+                setPreviewVisible(true)
+            } else if let entry = activePane.primarySelectedEntry() {
+                previewPanel.preview(entry: entry, side: activeSide, deviceSerial: connectedDevice?.serial)
+            }
+        case 5: performTransfer(move: false)
+        case 6: performTransfer(move: true)
+        case 7: performNewFolder()
+        case 8: performDelete()
+        default: break
+        }
+    }
+
+    // MARK: - File Operations
+
+    private func performTransfer(move: Bool) {
+        guard !isTransferring else { return }
+        let items = activePane.selectedEntries(excludingParent: true)
+        guard !items.isEmpty else {
+            NSSound.beep()
+            return
+        }
+        guard let serial = connectedDevice?.serial else {
+            showError("No photo frame connected over USB.")
+            return
+        }
+
+        let sourceSide = activeSide
+        let destPath = inactivePane.currentPath
+        let resize = (sourceSide == .mac) && (resizeCheckbox.state == .on)
+
+        // Confirm Move or batch Copy
+        let verb = move ? "Move" : "Copy"
+        let destLabel = sourceSide == .mac ? "Frame: \(destPath)" : "Mac: \(destPath)"
+        let resizeNote = resize ? "\n(Images larger than 1280×800 or HEIC will be resized/converted to JPEG.)" : ""
+
+        let alert = NSAlert()
+        alert.messageText = "\(verb) \(items.count) item(s)?"
+        alert.informativeText = "Destination: \(destLabel)\(resizeNote)"
+        alert.addButton(withTitle: verb)
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() != .alertFirstButtonReturn {
+            return
+        }
+
+        executeTransfer(items: items, sourceSide: sourceSide, destPath: destPath, serial: serial, move: move, resize: resize)
+    }
+
+    private func executeTransfer(
+        items: [FileEntry],
+        sourceSide: PaneSide,
+        destPath: String,
+        serial: String,
+        move: Bool,
+        resize: Bool
+    ) {
+        isTransferring = true
+        cancelRequested = false
+        progressContainer.isHidden = false
+        progressIndicator.doubleValue = 0
+        progressLabel.stringValue = "Starting…"
+        setControlsEnabled(false)
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var errors: [String] = []
+            let total = Double(items.count)
+
+            for (index, item) in items.enumerated() {
+                if self?.cancelRequested == true { break }
+
+                DispatchQueue.main.async {
+                    let verb = move ? "Moving" : "Copying"
+                    self?.progressLabel.stringValue = "\(verb) (\(index + 1)/\(items.count)): \(item.name)"
+                    self?.progressIndicator.doubleValue = Double(index) / max(1, total)
+                }
+
+                do {
+                    if sourceSide == .mac {
+                        let localURL = URL(fileURLWithPath: item.path)
+                        try ADBClient.shared.push(serial: serial, localURL: localURL, remoteDir: destPath, resizeImages: resize)
+                        if move {
+                            try FileManager.default.trashItem(at: localURL, resultingItemURL: nil)
+                        }
+                    } else {
+                        let localDir = URL(fileURLWithPath: destPath)
+                        try ADBClient.shared.pull(serial: serial, remotePath: item.path, localDir: localDir)
+                        if move {
+                            try ADBClient.shared.delete(serial: serial, remotePath: item.path)
+                        }
+                    }
+                } catch {
+                    errors.append("\(item.name): \(error.localizedDescription)")
+                }
+            }
+
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isTransferring = false
+                self.progressIndicator.doubleValue = 1.0
+                self.progressContainer.isHidden = true
+                self.setControlsEnabled(true)
+                self.macPane.reload()
+                self.framePane.reload()
+
+                if !errors.isEmpty {
+                    self.showError("Some items failed:\n\n" + errors.prefix(8).joined(separator: "\n"))
+                }
+            }
+        }
+    }
+
+    private func performNewFolder() {
+        guard !isTransferring else { return }
+        let side = activeSide
+        if side == .frame && connectedDevice == nil {
+            showError("No photo frame connected.")
+            return
+        }
+
+        let alert = NSAlert()
+        alert.messageText = "New Folder"
+        alert.informativeText = "Create folder in \(side == .mac ? "Mac" : "Frame"): \(activePane.currentPath)"
+        alert.addButton(withTitle: "Create")
+        alert.addButton(withTitle: "Cancel")
+
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        input.placeholderString = "Folder name"
+        alert.accessoryView = input
+        alert.window.initialFirstResponder = input
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let name = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !name.contains("/") else {
+            showError("Invalid folder name.")
+            return
+        }
+
+        let targetPath = Formatters.joinPOSIX(activePane.currentPath, name)
+        if side == .mac {
+            do {
+                try FileManager.default.createDirectory(atPath: targetPath, withIntermediateDirectories: true)
+                macPane.reload(selectItemNamed: name)
+            } catch {
+                showError(error.localizedDescription)
+            }
+        } else if let serial = connectedDevice?.serial {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                do {
+                    try ADBClient.shared.mkdir(serial: serial, remotePath: targetPath)
+                    DispatchQueue.main.async {
+                        self?.framePane.reload(selectItemNamed: name)
+                    }
+                } catch {
+                    DispatchQueue.main.async {
+                        self?.showError(error.localizedDescription)
+                    }
+                }
+            }
+        }
+    }
+
+    private func performRename() {
+        guard !isTransferring else { return }
+        let sel = activePane.selectedEntries(excludingParent: true)
+        guard let item = sel.first, sel.count == 1 else {
+            NSSound.beep()
+            return
+        }
+        let side = activeSide
+        if side == .frame && connectedDevice == nil {
+            showError("No photo frame connected.")
+            return
+        }
+
+        let alert = NSAlert()
+        alert.messageText = "Rename"
+        alert.informativeText = "Enter a new name for \"\(item.name)\":"
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        input.stringValue = item.name
+        alert.accessoryView = input
+        alert.window.initialFirstResponder = input
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let newName = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !newName.isEmpty, !newName.contains("/"), newName != item.name else { return }
+
+        let newPath = Formatters.joinPOSIX(activePane.currentPath, newName)
+        if side == .mac {
+            do {
+                try FileManager.default.moveItem(atPath: item.path, toPath: newPath)
+                macPane.reload(selectItemNamed: newName)
+            } catch {
+                showError(error.localizedDescription)
+            }
+        } else if let serial = connectedDevice?.serial {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                do {
+                    try ADBClient.shared.rename(serial: serial, oldPath: item.path, newPath: newPath)
+                    DispatchQueue.main.async {
+                        self?.framePane.reload(selectItemNamed: newName)
+                    }
+                } catch {
+                    DispatchQueue.main.async {
+                        self?.showError(error.localizedDescription)
+                    }
+                }
+            }
+        }
+    }
+
+    private func performDelete() {
+        guard !isTransferring else { return }
+        let items = activePane.selectedEntries(excludingParent: true)
+        guard !items.isEmpty else {
+            NSSound.beep()
+            return
+        }
+
+        let side = activeSide
+        if side == .frame && connectedDevice == nil {
+            showError("No photo frame connected.")
+            return
+        }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        if side == .mac {
+            alert.messageText = "Move \(items.count) local item(s) to Trash?"
+            alert.informativeText = items.prefix(5).map(\.name).joined(separator: "\n")
+                + (items.count > 5 ? "\n…and \(items.count - 5) more" : "")
+            alert.addButton(withTitle: "Move to Trash")
+        } else {
+            alert.messageText = "Permanently delete \(items.count) item(s) from Photo Frame?"
+            alert.informativeText = "This cannot be undone:\n" + items.prefix(5).map(\.name).joined(separator: "\n")
+                + (items.count > 5 ? "\n…and \(items.count - 5) more" : "")
+            alert.addButton(withTitle: "Delete")
+        }
+        alert.addButton(withTitle: "Cancel")
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        isTransferring = true
+        progressContainer.isHidden = false
+        progressIndicator.doubleValue = 0
+        setControlsEnabled(false)
+
+        let serial = connectedDevice?.serial
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var errors: [String] = []
+            for (idx, item) in items.enumerated() {
+                DispatchQueue.main.async {
+                    self?.progressLabel.stringValue = "Deleting (\(idx + 1)/\(items.count)): \(item.name)"
+                    self?.progressIndicator.doubleValue = Double(idx) / Double(max(1, items.count))
+                }
+                do {
+                    if side == .mac {
+                        try FileManager.default.trashItem(at: URL(fileURLWithPath: item.path), resultingItemURL: nil)
+                    } else if let serial = serial {
+                        try ADBClient.shared.delete(serial: serial, remotePath: item.path)
+                    }
+                } catch {
+                    errors.append("\(item.name): \(error.localizedDescription)")
+                }
+            }
+
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isTransferring = false
+                self.progressContainer.isHidden = true
+                self.setControlsEnabled(true)
+                self.activePane.reload()
+                if !errors.isEmpty {
+                    self.showError("Delete errors:\n" + errors.joined(separator: "\n"))
+                }
+            }
+        }
+    }
+
+    private func setControlsEnabled(_ enabled: Bool) {
+        for btn in [f2Button, f3Button, f5Button, f6Button, f7Button, f8Button, refreshAllButton] {
+            btn.isEnabled = enabled
+        }
+    }
+
+    private func showError(_ message: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "FrameCommander"
+        alert.informativeText = message
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+    }
+
+    // MARK: - FilePaneDelegate
+
+    func filePaneDidActivate(_ pane: FilePaneViewController) {
+        if activeSide != pane.side {
+            activeSide = pane.side
+        }
+    }
+
+    func filePaneDidRequestSwitchPane(_ pane: FilePaneViewController) {
+        switchPaneAction()
+    }
+
+    func filePane(_ pane: FilePaneViewController, didSelectEntry entry: FileEntry?) {
+        guard isPreviewVisible, pane.side == activeSide else { return }
+        if let entry = entry {
+            previewPanel.preview(entry: entry, side: pane.side, deviceSerial: connectedDevice?.serial)
+        } else {
+            previewPanel.showEmpty()
+        }
+    }
+
+    func filePane(_ pane: FilePaneViewController, didRequestPreview entry: FileEntry) {
+        activeSide = pane.side
+        if !isPreviewVisible {
+            setPreviewVisible(true)
+        }
+        previewPanel.preview(entry: entry, side: pane.side, deviceSerial: connectedDevice?.serial)
+    }
+
+    func filePane(_ pane: FilePaneViewController, didRequestAction fKey: Int) {
+        activeSide = pane.side
+        handleFunctionKey(fKey)
+    }
+
+    func filePane(_ pane: FilePaneViewController, didReceiveFinderDrop urls: [URL]) {
+        guard !isTransferring, let serial = connectedDevice?.serial else { return }
+        let entries: [FileEntry] = urls.map { url in
+            var isDir: ObjCBool = false
+            FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+            let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+            let size = (attrs?[.size] as? Int64) ?? 0
+            return FileEntry(name: url.lastPathComponent, path: url.path, isDirectory: isDir.boolValue, size: size, modifiedDate: nil)
+        }
+        let resize = (resizeCheckbox.state == .on)
+        executeTransfer(
+            items: entries,
+            sourceSide: .mac,
+            destPath: framePane.currentPath,
+            serial: serial,
+            move: false,
+            resize: resize
+        )
+    }
+
+    func filePaneDidRequestRescanStorages(_ pane: FilePaneViewController) {
+        pollDevice(initialLoad: true)
+    }
+
+    // MARK: - NSSplitViewDelegate
+
+    func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        return splitView == panesSplitView ? 300 : 620
+    }
+
+    func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        return splitView == panesSplitView ? splitView.bounds.width - 300 : splitView.bounds.width - 240
+    }
+}
