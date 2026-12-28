@@ -33,12 +33,15 @@ APP_CSS = """
     font-size: 12.5px;
 }
 .pane-header-active {
-    background-color: @accent_bg_color;
-    color: @accent_fg_color;
+    background-color: @theme_selected_bg_color;
+    color: @theme_selected_fg_color;
+}
+.pane-header-active label {
+    color: @theme_selected_fg_color;
 }
 .pane-header-inactive {
-    background-color: alpha(@window_fg_color, 0.06);
-    color: alpha(@window_fg_color, 0.65);
+    background-color: alpha(@theme_fg_color, 0.07);
+    color: alpha(@theme_fg_color, 0.65);
 }
 .pane-title {
     font-weight: 700;
@@ -65,11 +68,21 @@ APP_CSS = """
     min-height: 26px;
 }
 .file-table listview > row:nth-child(even) {
-    background-color: alpha(@window_fg_color, 0.025);
+    background-color: alpha(@theme_fg_color, 0.03);
 }
-.file-table listview > row:selected {
-    background-color: @accent_bg_color;
-    color: @accent_fg_color;
+.pane-active .file-table listview > row:selected {
+    background-color: @theme_selected_bg_color;
+    color: @theme_selected_fg_color;
+}
+.pane-active .file-table listview > row:selected label {
+    color: @theme_selected_fg_color;
+}
+.pane-inactive .file-table listview > row:selected {
+    background-color: alpha(@theme_fg_color, 0.14);
+    color: @theme_fg_color;
+}
+.pane-inactive .file-table listview > row:selected label {
+    color: @theme_fg_color;
 }
 .row-parent {
     font-weight: 600;
@@ -77,29 +90,29 @@ APP_CSS = """
 .row-folder {
     font-weight: 500;
 }
-.icon-parent { color: alpha(@window_fg_color, 0.65); }
+.icon-parent { color: alpha(@theme_fg_color, 0.65); }
 .icon-folder { color: #1c71d8; }
 .icon-image  { color: #26a269; }
 .icon-video  { color: #813d9c; }
-.icon-file   { color: alpha(@window_fg_color, 0.60); }
-.file-table listview > row:selected .icon-parent,
-.file-table listview > row:selected .icon-folder,
-.file-table listview > row:selected .icon-image,
-.file-table listview > row:selected .icon-video,
-.file-table listview > row:selected .icon-file {
-    color: @accent_fg_color;
+.icon-file   { color: alpha(@theme_fg_color, 0.60); }
+.pane-active .file-table listview > row:selected .icon-parent,
+.pane-active .file-table listview > row:selected .icon-folder,
+.pane-active .file-table listview > row:selected .icon-image,
+.pane-active .file-table listview > row:selected .icon-video,
+.pane-active .file-table listview > row:selected .icon-file {
+    color: @theme_selected_fg_color;
 }
 .mono-cell {
     font-family: monospace;
     font-size: 11.5px;
     opacity: 0.80;
 }
-.file-table listview > row:selected .mono-cell {
+.pane-active .file-table listview > row:selected .mono-cell {
     opacity: 1.0;
 }
 .pane-status-bar {
-    background-color: alpha(@window_fg_color, 0.04);
-    border-top: 1px solid alpha(@borders, 0.6);
+    background-color: alpha(@theme_fg_color, 0.05);
+    border-top: 1px solid alpha(@borders, 0.7);
 }
 .pane-status-label {
     font-size: 11px;
@@ -115,7 +128,7 @@ APP_CSS = """
     min-width: 22px;
 }
 .preview-image-box {
-    background-color: alpha(@view_bg_color, 0.85);
+    background-color: @theme_base_color;
     border: 1px solid alpha(@borders, 0.85);
     border-radius: 6px;
 }

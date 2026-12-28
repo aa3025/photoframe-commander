@@ -417,9 +417,13 @@ class FilePane(Gtk.Box):
 
     def _update_header_appearance(self) -> None:
         if self.is_active_pane:
+            self.remove_css_class("pane-inactive")
+            self.add_css_class("pane-active")
             self._header_bar.remove_css_class("pane-header-inactive")
             self._header_bar.add_css_class("pane-header-active")
         else:
+            self.remove_css_class("pane-active")
+            self.add_css_class("pane-inactive")
             self._header_bar.remove_css_class("pane-header-active")
             self._header_bar.add_css_class("pane-header-inactive")
 
