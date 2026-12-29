@@ -102,6 +102,9 @@ if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "$INSTALL_APPS" >/dev/null 2>&1 || true
 fi
 
+# Don't leave a second copy of the app inside the repo
+rm -rf "$BUILD_DIR"
+
 echo ""
 echo "Done! Installed FrameCommander for Linux x86_64:"
 echo "  Executable:   $INSTALL_BIN/frame-commander"
