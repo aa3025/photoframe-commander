@@ -123,15 +123,25 @@ class ADBClient:
         res = self.run_adb(["devices", "-l"], timeout=10)
         lines = res.stdout.replace("\r", "").split("\n")
 
+        candidates: list[Tuple[str, str, str]] = []
         for line in lines:
             trimmed = line.strip()
             if not trimmed or trimmed.startswith("List of devices") or trimmed.startswith("*"):
                 continue
             parts = trimmed.split()
-            if len(parts) < 2 or parts[1] != "device":
+            if len(parts) < 2:
+                continue
+            serial, state = parts[0], parts[1]
+            if state == "offline" and ":" in serial:
+                # Prune stale offline Wi-Fi connections automatically
+                try:
+                    self.run_adb(["disconnect", serial], timeout=4)
+                except Exception:
+                    pass
+                continue
+            if state != "device":
                 continue
 
-            serial = parts[0]
             model = "Android Frame"
             product = ""
             for token in parts[2:]:
@@ -139,15 +149,25 @@ class ADBClient:
                     model = token[len("model:"):]
                 elif token.startswith("product:"):
                     product = token[len("product:"):]
+            candidates.append((serial, model, product))
 
-            version = ""
+        for serial, model, product in candidates:
             try:
-                ver_res = self.run_adb(["shell", "getprop ro.build.version.release"], serial=serial, timeout=5)
-                version = ver_res.stdout.replace("\r", "").strip()
+                ver_res = self.run_adb(["shell", "getprop ro.build.version.release"], serial=serial, timeout=3)
+                if ver_res.status == 0:
+                    version = ver_res.stdout.replace("\r", "").strip()
+                    return DeviceInfo(serial=serial, model=model, android_version=version, product=product)
+            except subprocess.TimeoutExpired:
+                # Stale/zombie Wi-Fi ADB session (e.g. frame rebooted and got a new DHCP IP)
+                if ":" in serial:
+                    try:
+                        self.run_adb(["disconnect", serial], timeout=4)
+                    except Exception:
+                        pass
+                continue
             except Exception:
-                pass
+                continue
 
-            return DeviceInfo(serial=serial, model=model, android_version=version, product=product)
         return None
 
     def connect_wifi(self, host: str) -> str:
