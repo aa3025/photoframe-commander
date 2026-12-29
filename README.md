@@ -52,6 +52,7 @@ Because the PF1001 receives power through the same USB-C port, enabling persiste
 - **Resize photos (optional):** Check **Resize photos (1280×800)** in the toolbar to automatically downscale large photos and convert HEIC/TIFF/WebP to frame-native 1280×800 JPEG while keeping EXIF orientation.
 - **Copy videos (optional):** Check **Transcode videos (H.264)** to automatically convert unsupported codecs (such as VP9, HEVC, AV1, MOV, MKV) via `ffmpeg` to PF1001-compatible H.264/AAC MP4 with a live progress bar. If `ffmpeg` isn't in standard paths, FrameCommander will prompt you to locate the binary.
 - **Transfer & manage:** Press **`F5`** (or drag files from your Linux file manager onto the Frame pane) to copy, **`F3`/`Space`** to preview, **`F8`** to delete, and **`⏻ Power…`** to gracefully power off or reboot the frame. FrameCommander automatically syncs AiMor's database, thumbnails, and video entries after transfers and deletions.
+- **Directory transfers:** Include hidden files and folders so moving a directory does not discard content that was not copied.
 
 ---
 
@@ -84,6 +85,14 @@ You can also run directly from the repository without installing:
 ```bash
 ./frame-commander
 ```
+
+## Tests
+
+Run the unit tests from the repository root:
+```bash
+python3 -m unittest discover -s tests -v
+```
+The tests use Python's standard library and require the application dependencies, including PyGObject and GdkPixbuf.
 
 ## Keyboard Shortcuts
 

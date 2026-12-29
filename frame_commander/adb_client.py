@@ -618,8 +618,6 @@ class ADBClient:
             dest_subdir = Formatters.join_posix(remote_dir, os.path.basename(local_path))
             self.mkdir(serial=serial, remote_path=dest_subdir)
             for child_name in sorted(os.listdir(local_path)):
-                if child_name.startswith("."):
-                    continue
                 if is_cancelled():
                     raise TranscodeCancelledError()
                 child_path = os.path.join(local_path, child_name)
