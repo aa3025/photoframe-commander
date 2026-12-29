@@ -3,5 +3,6 @@
 *~
 __pycache__/
 *.py[cod]
-build/
+build/*
+!build/frame-commander/
 .pytest_cache/
