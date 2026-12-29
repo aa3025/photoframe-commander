@@ -206,6 +206,8 @@ class FrameCommanderApp(Gtk.Application):
             ("enable_persistent_wifi", [], lambda: self._window and self._window.enable_persistent_wifi_action()),
             ("disconnect_wifi", [], lambda: self._window and self._window.disconnect_wifi_action()),
             ("sync_gallery", ["<Primary>s"], lambda: self._window and self._window.sync_gallery_action()),
+            ("sleep_screen", [], lambda: self._window and self._window.sleep_screen_action()),
+            ("wake_screen", [], lambda: self._window and self._window.wake_screen_action()),
             ("power", [], lambda: self._window and self._window.power_menu_action()),
             ("toggle_preview", ["<Primary>p"], lambda: self._window and self._window.toggle_preview_action()),
             ("set_ffmpeg", [], lambda: self._window and self._window.choose_ffmpeg_path_action()),

@@ -153,10 +153,32 @@ class ADBClient:
 
         for serial, model, product in candidates:
             try:
-                ver_res = self.run_adb(["shell", "getprop ro.build.version.release"], serial=serial, timeout=3)
+                ver_res = self.run_adb(
+                    [
+                        "shell",
+                        'printf "VER=%s\\n" "$(getprop ro.build.version.release)"; '
+                        "dumpsys power 2>/dev/null | grep mWakefulness=",
+                    ],
+                    serial=serial,
+                    timeout=3,
+                )
                 if ver_res.status == 0:
-                    version = ver_res.stdout.replace("\r", "").strip()
-                    return DeviceInfo(serial=serial, model=model, android_version=version, product=product)
+                    version = ""
+                    is_asleep = False
+                    for ln in ver_res.stdout.replace("\r", "").splitlines():
+                        s = ln.strip()
+                        if s.startswith("VER="):
+                            version = s[4:].strip()
+                        elif "mWakefulness=" in s:
+                            state_val = s.split("mWakefulness=", 1)[1].strip()
+                            is_asleep = state_val != "Awake"
+                    return DeviceInfo(
+                        serial=serial,
+                        model=model,
+                        android_version=version,
+                        product=product,
+                        is_asleep=is_asleep,
+                    )
             except subprocess.TimeoutExpired:
                 # Stale/zombie Wi-Fi ADB session (e.g. frame rebooted and got a new DHCP IP)
                 if ":" in serial:
@@ -197,6 +219,18 @@ class ADBClient:
             tok in low
             for tok in ("closed", "offline", "broken pipe", "reset by peer", "not found")
         )
+
+    def sleep_screen(self, serial: str) -> None:
+        """Turns off the frame's display/backlight while keeping Wi-Fi ADB awake."""
+        res = self.run_adb(["shell", "input keyevent 223"], serial=serial, timeout=8)
+        if res.status != 0 and res.stderr.strip():
+            raise ADBError(res.stderr.strip())
+
+    def wake_screen(self, serial: str) -> None:
+        """Wakes the frame's display/backlight back up."""
+        res = self.run_adb(["shell", "input keyevent 224"], serial=serial, timeout=8)
+        if res.status != 0 and res.stderr.strip():
+            raise ADBError(res.stderr.strip())
 
     def power_off(self, serial: str) -> None:
         try:

@@ -143,7 +143,7 @@ class MainWindow(Gtk.ApplicationWindow):
         power_content.append(Gtk.Image.new_from_icon_name("system-shutdown-symbolic"))
         power_content.append(Gtk.Label(label="Power…"))
         self._power_btn.set_child(power_content)
-        self._power_btn.set_tooltip_text("Gracefully power off or reboot the connected photo frame.")
+        self._power_btn.set_tooltip_text("Sleep/wake the display, reboot, or gracefully power off the connected photo frame.")
         self._power_btn.connect("clicked", lambda _b: self.power_menu_action())
 
         self._refresh_btn = Gtk.Button(label="Refresh (Ctrl+R)")
@@ -266,7 +266,9 @@ class MainWindow(Gtk.ApplicationWindow):
         sec1.append("Enable Persistent Wi-Fi ADB (USB)", "app.enable_persistent_wifi")
         sec1.append("Disconnect Wi-Fi ADB", "app.disconnect_wifi")
         sec1.append("Sync Frame Gallery", "app.sync_gallery")
-        sec1.append("Power Off / Reboot Frame…", "app.power")
+        sec1.append("Sleep Frame Screen", "app.sleep_screen")
+        sec1.append("Wake Frame Screen", "app.wake_screen")
+        sec1.append("Power / Sleep Control…", "app.power")
         sec1.append("Toggle Photo Preview", "app.toggle_preview")
         sec1.append("Set FFmpeg Executable…", "app.set_ffmpeg")
         sec1.append("Set ADB Executable…", "app.set_adb")
@@ -405,8 +407,9 @@ class MainWindow(Gtk.ApplicationWindow):
                 for s in storages
             )
             sd_badge = " • SD" if has_sd else ""
+            sleep_badge = " • Sleeping" if device.is_asleep else ""
             self._device_status_label.set_text(
-                f"{device.model}{ver_str} ({transport}: {device.serial}){sd_badge}"
+                f"{device.model}{ver_str} ({transport}: {device.serial}){sd_badge}{sleep_badge}"
             )
             self._frame_pane.update_frame_storages(storages)
             if prev_serial != device.serial or initial_load:
@@ -729,6 +732,49 @@ class MainWindow(Gtk.ApplicationWindow):
         self._frame_pane.reload()
         return False
 
+    def sleep_screen_action(self) -> None:
+        if self._is_transferring:
+            return
+        device = self._connected_device
+        if not device:
+            self._show_error("No photo frame connected.")
+            return
+        self._execute_screen_power(device.serial, sleep=True)
+
+    def wake_screen_action(self) -> None:
+        if self._is_transferring:
+            return
+        device = self._connected_device
+        if not device:
+            self._show_error("No photo frame connected.")
+            return
+        self._execute_screen_power(device.serial, sleep=False)
+
+    def _execute_screen_power(self, serial: str, sleep: bool) -> None:
+        self._begin_indeterminate_task(
+            "Putting frame screen to sleep…" if sleep else "Waking frame screen…"
+        )
+
+        def _worker() -> None:
+            try:
+                if sleep:
+                    adb_client.sleep_screen(serial)
+                else:
+                    adb_client.wake_screen(serial)
+                GLib.idle_add(self._on_screen_power_done, None)
+            except Exception as exc:
+                GLib.idle_add(self._on_screen_power_done, str(exc))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_screen_power_done(self, error: Optional[str]) -> bool:
+        self._end_progress_task()
+        if error:
+            self._show_error(error)
+        else:
+            self._poll_device(initial_load=False)
+        return False
+
     def power_menu_action(self) -> None:
         if self._is_transferring:
             return
@@ -737,17 +783,25 @@ class MainWindow(Gtk.ApplicationWindow):
             self._show_error("No photo frame connected.")
             return
 
+        screen_btn = "Wake Screen" if device.is_asleep else "Sleep Screen"
+        state_desc = "currently asleep (Wi-Fi active)" if device.is_asleep else "currently awake"
+
         def _choice(idx: int) -> None:
             if idx == 0:
-                self._execute_power_command(device.serial, reboot=False)
+                self._execute_screen_power(device.serial, sleep=not device.is_asleep)
             elif idx == 1:
                 self._execute_power_command(device.serial, reboot=True)
+            elif idx == 2:
+                self._execute_power_command(device.serial, reboot=False)
 
         self._show_choice_dialog(
             title=f"Power Control — {device.model}",
-            body=f"Choose whether to gracefully power off or reboot the photo frame ({device.serial}).",
-            buttons=["Power Off", "Reboot", "Cancel"],
-            destructive_index=0,
+            body=(
+                f"Frame ({device.serial}) is {state_desc}.\n\n"
+                "Sleep turns the display off while keeping Wi-Fi active so you can wake it remotely later."
+            ),
+            buttons=[screen_btn, "Reboot", "Power Off", "Cancel"],
+            destructive_index=2,
             on_response=_choice,
         )
 

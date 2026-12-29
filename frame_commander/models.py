@@ -83,6 +83,7 @@ class DeviceInfo:
     model: str
     android_version: str
     product: str
+    is_asleep: bool = False
 
 
 @dataclass(frozen=True)

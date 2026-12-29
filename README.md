@@ -63,7 +63,7 @@ Because the PF1001 receives power through the same USB-C port, enabling persiste
 - **Optional 1280×800 Photo Resize:** Downscales oversized photos and converts HEIC/TIFF/WebP to frame-native 1280×800 JPEG (preserving aspect ratio and EXIF orientation) when copying to the frame.
 - **USB & Persistent Wi-Fi ADB (with Auto-Find):** One-click persistent Wi-Fi ADB setup over USB (`persist.adb.tcp.port=5555`), direct IP connect, and parallel LAN subnet auto-discovery for port `5555`.
 - **Optional H.264 Video Transcoding (`ffmpeg`):** Converts videos to PF1001-compatible H.264 (Main@3.1, `yuv420p`, max 1280×800) + AAC MP4 (`+faststart`) with live percentage progress and Cancel support. Auto-detects `ffmpeg` or lets you pick the executable (**Commands → Set FFmpeg Executable…**).
-- **Graceful Power Control (`⏻ Power…`):** Safely shut down (`svc power shutdown`) or reboot (`svc power reboot`) the connected photo frame right from the toolbar or **Commands** menu.
+- **Sleep / Wake & Graceful Power Control (`⏻ Power…`):** Turn the display off while keeping Wi-Fi ADB active (`KEYCODE_SLEEP`), wake it back up remotely (`KEYCODE_WAKEUP`), or safely shut down (`svc power shutdown`) / reboot (`svc power reboot`) right from the toolbar or **Commands** menu (with a live `• Sleeping` indicator in the status bar).
 - **Auto AiMor Gallery & Video Sync + Drag-and-Drop:** Automatically cleans orphaned `/sdcard/aimor/thumbnail` files, prunes deleted rows from AiMor's `db_aimor.db` (`MEDIA_BEAN`), auto-registers H.264 `.mp4` videos from MediaStore into `MEDIA_BEAN`, triggers Android's `MEDIA_SCANNER_SCAN_FILE`, and reloads the frame slideshow after copies/deletes/moves/renames (plus a manual **Sync Gallery** / `Ctrl+S` button).
 
 ## Requirements
