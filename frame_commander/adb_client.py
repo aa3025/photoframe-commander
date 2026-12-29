@@ -170,14 +170,30 @@ class ADBClient:
         except Exception:
             pass
 
+    @staticmethod
+    def _is_expected_disconnect_error(stderr: str) -> bool:
+        low = stderr.lower()
+        return any(
+            tok in low
+            for tok in ("closed", "offline", "broken pipe", "reset by peer", "not found")
+        )
+
     def power_off(self, serial: str) -> None:
-        res = self.run_adb(["shell", "svc power shutdown || reboot -p"], serial=serial, timeout=10)
-        if res.status != 0 and res.stderr.strip():
+        try:
+            res = self.run_adb(["shell", "svc power shutdown || reboot -p"], serial=serial, timeout=5)
+        except subprocess.TimeoutExpired:
+            # Expected over Wi-Fi ADB: the frame drops the network mid-shutdown without closing TCP.
+            return
+        if res.status != 0 and res.stderr.strip() and not self._is_expected_disconnect_error(res.stderr):
             raise ADBError(res.stderr.strip())
 
     def reboot(self, serial: str) -> None:
-        res = self.run_adb(["shell", "svc power reboot || reboot"], serial=serial, timeout=10)
-        if res.status != 0 and res.stderr.strip():
+        try:
+            res = self.run_adb(["shell", "svc power reboot || reboot"], serial=serial, timeout=5)
+        except subprocess.TimeoutExpired:
+            # Expected over Wi-Fi ADB: the frame drops the network mid-reboot without closing TCP.
+            return
+        if res.status != 0 and res.stderr.strip() and not self._is_expected_disconnect_error(res.stderr):
             raise ADBError(res.stderr.strip())
 
     def detect_usb_device(self) -> Optional[DeviceInfo]:
