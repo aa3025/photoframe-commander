@@ -27,6 +27,12 @@ struct CommandResult {
     let stderr: String
 }
 
+enum PushFileEvent {
+    case preparing(fileName: String, action: String, subFraction: Double?)
+    case uploading(fileName: String)
+    case finished(fileName: String)
+}
+
 final class ADBClient {
     static let shared = ADBClient()
 
@@ -622,6 +628,28 @@ final class ADBClient {
         return entries
     }
 
+    /// Recursively counts all regular non-hidden files under the given local URLs,
+    /// matching the exact traversal used by `push(...)`.
+    func countLocalFiles(at urls: [URL]) -> Int {
+        var total = 0
+        for url in urls {
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
+            if isDir.boolValue {
+                if let children = try? FileManager.default.contentsOfDirectory(
+                    at: url,
+                    includingPropertiesForKeys: nil,
+                    options: [.skipsHiddenFiles]
+                ) {
+                    total += countLocalFiles(at: children)
+                }
+            } else {
+                total += 1
+            }
+        }
+        return total
+    }
+
     func push(
         serial: String,
         localURL: URL,
@@ -631,7 +659,8 @@ final class ADBClient {
         transcodeVideos: Bool = false,
         ffmpegPath: String? = nil,
         isCancelled: @escaping () -> Bool = { false },
-        onPhaseProgress: ((String, Double?) -> Void)? = nil
+        onPhaseProgress: ((String, Double?) -> Void)? = nil,
+        onFileEvent: ((PushFileEvent) -> Void)? = nil
     ) throws {
         if isCancelled() {
             throw VideoTranscodeError.cancelled
@@ -651,7 +680,7 @@ final class ADBClient {
                 at: localURL,
                 includingPropertiesForKeys: nil,
                 options: [.skipsHiddenFiles]
-            )
+            ).sorted { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }
             for child in children {
                 if isCancelled() { throw VideoTranscodeError.cancelled }
                 try push(
@@ -663,7 +692,8 @@ final class ADBClient {
                     transcodeVideos: transcodeVideos,
                     ffmpegPath: ffmpegPath,
                     isCancelled: isCancelled,
-                    onPhaseProgress: onPhaseProgress
+                    onPhaseProgress: onPhaseProgress,
+                    onFileEvent: onFileEvent
                 )
             }
             return
@@ -672,37 +702,46 @@ final class ADBClient {
         var tempToCleanup: URL?
         let sourcePath: String
         let destName: String
+        let fileName = localURL.lastPathComponent
         let ext = localURL.pathExtension.lowercased()
 
         if transcodeVideos && FileEntry.videoExtensions.contains(ext) {
             guard let ffmpeg = ffmpegPath ?? VideoTranscoder.shared.findFFmpegPath() else {
                 throw VideoTranscodeError.ffmpegNotFound
             }
-            onPhaseProgress?("Transcoding \(localURL.lastPathComponent)… 0%", 0.0)
+            onPhaseProgress?("Transcoding \(fileName)… 0%", 0.0)
+            onFileEvent?(.preparing(fileName: fileName, action: "Transcoding", subFraction: 0.0))
             let transcoded = try VideoTranscoder.shared.transcodeForFrame(
                 sourceURL: localURL,
                 ffmpegPath: ffmpeg,
                 isCancelled: isCancelled
             ) { fraction in
                 let pct = Int(round(fraction * 100))
-                onPhaseProgress?("Transcoding \(localURL.lastPathComponent)… \(pct)%", fraction)
+                onPhaseProgress?("Transcoding \(fileName)… \(pct)%", fraction)
+                onFileEvent?(.preparing(fileName: fileName, action: "Transcoding", subFraction: fraction))
             }
             sourcePath = transcoded.url.path
             destName = transcoded.destName
             tempToCleanup = transcoded.url
             onPhaseProgress?("Uploading \(destName) to frame…", nil)
-        } else if (resizeImages || sharpenImages),
-                  let prepared = ImageResizer.prepareForFrameIfNeeded(
-                      sourceURL: localURL,
-                      resize: resizeImages,
-                      sharpen: sharpenImages
-                  ) {
-            sourcePath = prepared.url.path
-            destName = prepared.destName
-            tempToCleanup = prepared.url
+        } else if (resizeImages || sharpenImages) && FileEntry.imageExtensions.contains(ext) {
+            let prepAction = resizeImages ? (sharpenImages ? "Resizing & sharpening" : "Resizing") : "Sharpening"
+            onFileEvent?(.preparing(fileName: fileName, action: prepAction, subFraction: nil))
+            if let prepared = ImageResizer.prepareForFrameIfNeeded(
+                sourceURL: localURL,
+                resize: resizeImages,
+                sharpen: sharpenImages
+            ) {
+                sourcePath = prepared.url.path
+                destName = prepared.destName
+                tempToCleanup = prepared.url
+            } else {
+                sourcePath = localURL.path
+                destName = fileName
+            }
         } else {
             sourcePath = localURL.path
-            destName = localURL.lastPathComponent
+            destName = fileName
         }
 
         defer {
@@ -715,6 +754,8 @@ final class ADBClient {
             throw VideoTranscodeError.cancelled
         }
 
+        onFileEvent?(.uploading(fileName: destName))
+
         let remoteTarget = Formatters.joinPOSIX(remoteDir, destName)
         let res = try runADB(["push", sourcePath, remoteTarget], serial: serial)
         if res.status != 0 {
@@ -723,6 +764,7 @@ final class ADBClient {
 
         // Notify Android MediaScanner so the frame gallery discovers the photo/video immediately
         triggerMediaScan(serial: serial, remotePath: remoteTarget)
+        onFileEvent?(.finished(fileName: destName))
     }
 
     func pull(serial: String, remotePath: String, localDir: URL) throws {

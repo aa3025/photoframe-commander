@@ -923,19 +923,34 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var errors: [String] = []
-            let total = Double(items.count)
             var pushedAnyVideo = false
+            let verb = move ? "Moving" : "Copying"
+
+            var totalFiles = items.count
+            if sourceSide == .mac {
+                DispatchQueue.main.async {
+                    self?.progressLabel.stringValue = "Counting files in \(items.count) item(s)…"
+                    self?.progressIndicator.isIndeterminate = true
+                    self?.progressIndicator.startAnimation(nil)
+                }
+                let localURLs = items.map { URL(fileURLWithPath: $0.path) }
+                totalFiles = ADBClient.shared.countLocalFiles(at: localURLs)
+            }
+
+            let denom = Double(max(1, totalFiles))
+            var completedFiles = 0
 
             for (index, item) in items.enumerated() {
                 if self?.cancelRequested == true { break }
                 if item.isVideo || item.isDirectory { pushedAnyVideo = true }
 
-                DispatchQueue.main.async {
-                    let verb = move ? "Moving" : "Copying"
-                    self?.progressIndicator.stopAnimation(nil)
-                    self?.progressIndicator.isIndeterminate = false
-                    self?.progressLabel.stringValue = "\(verb) (\(index + 1)/\(items.count)): \(item.name)"
-                    self?.progressIndicator.doubleValue = Double(index) / max(1, total)
+                if sourceSide != .mac || totalFiles == 0 {
+                    DispatchQueue.main.async {
+                        self?.progressIndicator.stopAnimation(nil)
+                        self?.progressIndicator.isIndeterminate = false
+                        self?.progressLabel.stringValue = "\(verb) (\(index + 1)/\(items.count)): \(item.name)"
+                        self?.progressIndicator.doubleValue = Double(index) / Double(max(1, items.count))
+                    }
                 }
 
                 do {
@@ -950,17 +965,39 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
                             transcodeVideos: transcode,
                             ffmpegPath: ffmpegPath,
                             isCancelled: { [weak self] in self?.cancelRequested == true },
-                            onPhaseProgress: { [weak self] statusText, fraction in
-                                DispatchQueue.main.async {
-                                    guard let self = self else { return }
-                                    self.progressLabel.stringValue = "(\(index + 1)/\(items.count)) \(statusText)"
-                                    if let frac = fraction {
+                            onFileEvent: { [weak self] event in
+                                switch event {
+                                case .preparing(let fileName, let action, let subFraction):
+                                    let current = min(completedFiles + 1, max(1, totalFiles))
+                                    let pctText = subFraction.map { " — \(Int(round($0 * 100)))%" } ?? ""
+                                    let frac = (Double(completedFiles) + (subFraction ?? 0.0) * 0.75) / denom
+                                    DispatchQueue.main.async {
+                                        guard let self = self else { return }
                                         self.progressIndicator.stopAnimation(nil)
                                         self.progressIndicator.isIndeterminate = false
+                                        self.progressLabel.stringValue = "\(action) (\(current)/\(totalFiles)): \(fileName)\(pctText)"
                                         self.progressIndicator.doubleValue = frac
-                                    } else {
-                                        self.progressIndicator.isIndeterminate = true
-                                        self.progressIndicator.startAnimation(nil)
+                                    }
+                                case .uploading(let fileName):
+                                    let current = min(completedFiles + 1, max(1, totalFiles))
+                                    let frac = (Double(completedFiles) + 0.5) / denom
+                                    DispatchQueue.main.async {
+                                        guard let self = self else { return }
+                                        self.progressIndicator.stopAnimation(nil)
+                                        self.progressIndicator.isIndeterminate = false
+                                        self.progressLabel.stringValue = "\(verb) (\(current)/\(totalFiles)): \(fileName)"
+                                        self.progressIndicator.doubleValue = frac
+                                    }
+                                case .finished(let fileName):
+                                    completedFiles += 1
+                                    let done = completedFiles
+                                    let frac = Double(done) / denom
+                                    DispatchQueue.main.async {
+                                        guard let self = self else { return }
+                                        self.progressIndicator.stopAnimation(nil)
+                                        self.progressIndicator.isIndeterminate = false
+                                        self.progressLabel.stringValue = "\(verb) (\(done)/\(totalFiles)): \(fileName)"
+                                        self.progressIndicator.doubleValue = frac
                                     }
                                 }
                             }
