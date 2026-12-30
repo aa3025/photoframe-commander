@@ -39,6 +39,43 @@ class ADBClientPushTests(unittest.TestCase):
         )
         self.assertEqual(client.mkdir.call_count, 2)
 
+    def test_sync_aimor_gallery_registers_missing_images_and_skips_thumbnails(self) -> None:
+        client = ADBClient()
+        db_scripts: list[str] = []
+
+        def fake_run_adb(args, **_kwargs):
+            cmd = args[1] if len(args) > 1 else ""
+            if "content://media/external/images/media" in cmd:
+                return CommandResult(
+                    0,
+                    "Row: 0 _id=405, _data=/storage/emulated/0/Pictures/Durdle_door.jpeg, width=1067, height=800\n"
+                    "Row: 1 _id=406, _data=/storage/emulated/0/aimor/thumbnail/skip.jpg, width=200, height=200\n"
+                    "Row: 2 _id=407, _data=/storage/emulated/0/Android/data/cache.jpg, width=100, height=100\n",
+                    "",
+                )
+            if "content://media/external/video/media" in cmd:
+                return CommandResult(0, "", "")
+            if "db_aimor.db" in cmd:
+                db_scripts.append(cmd)
+            return CommandResult(0, "", "")
+
+        client.run_adb = Mock(side_effect=fake_run_adb)
+        client.sync_aimor_gallery(serial="test-device")
+
+        self.assertEqual(len(db_scripts), 1)
+        self.assertIn("Durdle_door.jpeg", db_scripts[0])
+        self.assertIn("0, 0.0, 0, 1, 1.0, 1.0, 1.0, 0.5, 0.5", db_scripts[0])
+        self.assertIn("1067.0, 800.0, 0,", db_scripts[0])
+        self.assertNotIn("skip.jpg", db_scripts[0])
+        self.assertNotIn("cache.jpg", db_scripts[0])
+
+    def test_shutdown_adb_server_disconnects_and_kills(self) -> None:
+        client = ADBClient()
+        calls: list[list[str]] = []
+        client.run_adb = Mock(side_effect=lambda args, **_kwargs: calls.append(args) or CommandResult(0, "", ""))
+        client.shutdown_adb_server()
+        self.assertEqual(calls, [["disconnect"], ["kill-server"]])
+
 
 if __name__ == "__main__":
     unittest.main()

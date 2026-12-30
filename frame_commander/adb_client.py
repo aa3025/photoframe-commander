@@ -212,6 +212,16 @@ class ADBClient:
         except Exception:
             pass
 
+    def shutdown_adb_server(self) -> None:
+        try:
+            self.run_adb(["disconnect"], timeout=5)
+        except Exception:
+            pass
+        try:
+            self.run_adb(["kill-server"], timeout=5)
+        except Exception:
+            pass
+
     @staticmethod
     def _is_expected_disconnect_error(stderr: str) -> bool:
         low = stderr.lower()
@@ -785,8 +795,74 @@ done
         except Exception:
             pass
 
-        # 2. Query MediaStore videos and build safe SQLite INSERTs
-        video_insert_sql: list[str] = []
+        # 2. Query MediaStore images & videos and build safe SQLite INSERTs
+        media_insert_sql: list[str] = []
+        now_ms = int(time.time() * 1000)
+        now_str = datetime.now().strftime("%Y/%m/%d %H:%M")
+        sql_now_str = now_str.replace("'", "''")
+
+        # 2a. Register any images from MediaStore missing in MEDIA_BEAN (e.g. .jpeg files AiMor skips)
+        try:
+            img_res = self.run_adb(
+                [
+                    "shell",
+                    "content query --uri content://media/external/images/media "
+                    "--projection _id:_data:width:height 2>/dev/null",
+                ],
+                serial=serial,
+                timeout=15,
+            )
+            if img_res.status == 0:
+                img_pattern = re.compile(
+                    r"_id=(?P<id>[^,]+),\s*_data=(?P<data>.+?),\s*width=(?P<w>[^,]+),\s*height=(?P<h>.+)$"
+                )
+                for line in img_res.stdout.replace("\r", "").splitlines():
+                    if not line.startswith("Row:"):
+                        continue
+                    m = img_pattern.search(line)
+                    if not m:
+                        continue
+                    img_path = m.group("data").strip()
+                    if not img_path:
+                        continue
+                    if (
+                        "/aimor/thumbnail/" in img_path
+                        or "/.thumbnails/" in img_path
+                        or "/Android/" in img_path
+                    ):
+                        continue
+                    try:
+                        img_id = int(m.group("id").strip())
+                    except ValueError:
+                        img_id = 0
+                    try:
+                        width = float(m.group("w").strip())
+                    except ValueError:
+                        width = 1280.0
+                    try:
+                        height = float(m.group("h").strip())
+                    except ValueError:
+                        height = 800.0
+
+                    file_name = os.path.basename(img_path)
+                    sql_path = img_path.replace("'", "''")
+                    sql_name = file_name.replace("'", "''")
+
+                    sql = (
+                        "INSERT INTO MEDIA_BEAN (DEST_FILE_NAME, MEDIA_TYPE, IS_DISPLAY, TITLE, U_ID, "
+                        "MEDIA_PATH, IS_AUTO_PLAY, DURATION, MUTE, SCALE_TYPE, MAX_SCALE, MIN_SCALE, "
+                        "M_MULTIPLE, FOCUS_X, FOCUS_Y, TAKEN_PIC_TIME, UPLOAD_TIME, UPLOAD_TIME_LONG, "
+                        "PHOTO_WIDTH, PHOTOHEIGHT, LIKED, GROUP_LABEL, MEDIA_STORE_ID) "
+                        f"SELECT '{sql_name}', 0, 0, '{sql_name}', 0, '{sql_path}', 0, 0.0, 0, 1, "
+                        f"1.0, 1.0, 1.0, 0.5, 0.5, '{now_ms}', '{sql_now_str}', {now_ms}, {width}, "
+                        f"{height}, 0, '', {img_id} "
+                        f"WHERE NOT EXISTS (SELECT 1 FROM MEDIA_BEAN WHERE MEDIA_PATH='{sql_path}');"
+                    )
+                    media_insert_sql.append(sql)
+        except Exception:
+            pass
+
+        # 2b. Register any videos from MediaStore missing in MEDIA_BEAN
         try:
             vid_res = self.run_adb(
                 [
@@ -798,8 +874,6 @@ done
                 timeout=15,
             )
             if vid_res.status == 0:
-                now_ms = int(time.time() * 1000)
-                now_str = datetime.now().strftime("%Y/%m/%d %H:%M")
                 pattern = re.compile(
                     r"_id=(?P<id>[^,]+),\s*_data=(?P<data>.+?),\s*duration=(?P<dur>[^,]+),\s*width=(?P<w>[^,]+),\s*height=(?P<h>.+)$"
                 )
@@ -832,7 +906,6 @@ done
                     file_name = os.path.basename(vid_path)
                     sql_path = vid_path.replace("'", "''")
                     sql_name = file_name.replace("'", "''")
-                    sql_now_str = now_str.replace("'", "''")
 
                     sql = (
                         "INSERT INTO MEDIA_BEAN (DEST_FILE_NAME, MEDIA_TYPE, IS_DISPLAY, TITLE, U_ID, "
@@ -844,12 +917,12 @@ done
                         f"{height}, 0, '', {vid_id} "
                         f"WHERE NOT EXISTS (SELECT 1 FROM MEDIA_BEAN WHERE MEDIA_PATH='{sql_path}');"
                     )
-                    video_insert_sql.append(sql)
+                    media_insert_sql.append(sql)
         except Exception:
             pass
 
         insert_cmds = ""
-        for sql in video_insert_sql:
+        for sql in media_insert_sql:
             q_sql = Formatters.shell_quote(sql)
             insert_cmds += f'  /system/xbin/sqlite3 "$DB" {q_sql}\n'
 

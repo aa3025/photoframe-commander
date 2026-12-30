@@ -13,6 +13,7 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from . import APP_ID, APP_NAME
+from .adb_client import adb_client
 from .main_window import MainWindow
 
 APP_CSS = """
@@ -174,6 +175,12 @@ class FrameCommanderApp(Gtk.Application):
             self._window = MainWindow(self)
             self._window.set_icon_name("frame-commander")
         self._window.present()
+
+    def do_shutdown(self) -> None:
+        if self._window is not None:
+            self._window.stop_polling()
+        adb_client.shutdown_adb_server()
+        Gtk.Application.do_shutdown(self)
 
     def _install_css(self) -> None:
         provider = Gtk.CssProvider()

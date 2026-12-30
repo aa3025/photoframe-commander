@@ -57,10 +57,13 @@ class MainWindow(Gtk.ApplicationWindow):
         self.connect("close-request", self._on_close_request)
         self.connect("map", self._on_window_mapped)
 
-    def _on_close_request(self, _win: Gtk.Window) -> bool:
+    def stop_polling(self) -> None:
         if self._poll_source_id is not None:
             GLib.source_remove(self._poll_source_id)
             self._poll_source_id = None
+
+    def _on_close_request(self, _win: Gtk.Window) -> bool:
+        self.stop_polling()
         self._stop_progress_pulse()
         video_transcoder.cancel_active_transcode()
         return False
@@ -109,8 +112,9 @@ class MainWindow(Gtk.ApplicationWindow):
 
         self._resize_check = Gtk.CheckButton(label="Resize photos (1280×800)")
         self._resize_check.set_tooltip_text(
-            "When copying Linux → Frame, downscales larger images and converts HEIC/TIFF/WebP "
-            "to 1280×800 JPEG (preserving aspect ratio & orientation)."
+            "When copying Linux → Frame, center-crops to 16:10 (landscape) or 10:16 (portrait), "
+            "scales to exact 1280×800 or 800×1280 with subtle sharpening, and converts all non-.jpg "
+            "formats (HEIC, JPEG, PNG, WebP, TIFF, etc.) to .jpg at 95% quality."
         )
 
         self._transcode_check = Gtk.CheckButton(label="Transcode videos (H.264)")
