@@ -224,13 +224,18 @@ def _is_native_size(w: int, h: int) -> bool:
 def prepare_for_frame_if_needed(
     source_path: str,
     ffmpeg_path: Optional[str] = None,
+    resize: bool = True,
+    sharpen: bool = False,
 ) -> Optional[Tuple[str, str]]:
-    """Center-crops an image symmetrically to 16:10 (landscape) or 10:16 (portrait),
-    scales (down or up) to exact 1280x800 or 800x1280, applies subtle luminance sharpening,
-    and saves as 95% .jpg.
+    """Optionally center-crops an image symmetrically to 16:10 (landscape) or 10:16 (portrait)
+    and scales (down or up) to exact 1280x800 or 800x1280, optionally applies subtle luminance
+    sharpening, and saves as 95% .jpg.
 
-    Returns `(temp_file_path, destination_file_name)` or `None` if already exact 1280x800/800x1280 .jpg.
+    Returns `(temp_file_path, destination_file_name)` or `None` if no processing is needed.
     """
+    if not resize and not sharpen:
+        return None
+
     filename = os.path.basename(source_path)
     base_name, dot_ext = os.path.splitext(filename)
     raw_ext = dot_ext.lstrip(".")
@@ -245,7 +250,7 @@ def prepare_for_frame_if_needed(
     os.makedirs(temp_dir, exist_ok=True)
     temp_path = os.path.join(temp_dir, f"{uuid.uuid4().hex}_{dest_name}")
 
-    # Path 1: Pillow (EXIF-aware, Lanczos scaling, UnsharpMask sharpening, exact 95% JPEG)
+    # Path 1: Pillow (EXIF-aware, Lanczos scaling, optional UnsharpMask sharpening, exact 95% JPEG)
     try:
         from PIL import Image, ImageFilter, ImageOps
 
@@ -262,15 +267,23 @@ def prepare_for_frame_if_needed(
             im = ImageOps.exif_transpose(raw_im)
             src_w, src_h = im.size
             if src_w > 0 and src_h > 0:
-                if _is_native_size(src_w, src_h) and orientation == 1 and not needs_format_conversion:
+                if (
+                    not sharpen
+                    and _is_native_size(src_w, src_h)
+                    and orientation == 1
+                    and not needs_format_conversion
+                ):
                     return None
-                rx, ry, rw, rh, target_w, target_h = compute_center_crop_and_target(src_w, src_h)
-                cropped = im.crop((rx, ry, rx + rw, ry + rh))
-                resized = cropped.resize((target_w, target_h), Image.Resampling.LANCZOS)
-                if resized.mode != "RGB":
-                    resized = resized.convert("RGB")
-                sharpened = resized.filter(ImageFilter.UnsharpMask(radius=1.2, percent=60, threshold=2))
-                sharpened.save(temp_path, format="JPEG", quality=JPEG_QUALITY, optimize=True)
+                out = im
+                if resize:
+                    rx, ry, rw, rh, target_w, target_h = compute_center_crop_and_target(src_w, src_h)
+                    cropped = out.crop((rx, ry, rx + rw, ry + rh))
+                    out = cropped.resize((target_w, target_h), Image.Resampling.LANCZOS)
+                if out.mode != "RGB":
+                    out = out.convert("RGB")
+                if sharpen:
+                    out = out.filter(ImageFilter.UnsharpMask(radius=1.2, percent=60, threshold=2))
+                out.save(temp_path, format="JPEG", quality=JPEG_QUALITY, optimize=True)
                 if os.path.isfile(temp_path):
                     return (temp_path, dest_name)
     except Exception:
@@ -280,34 +293,37 @@ def prepare_for_frame_if_needed(
             except OSError:
                 pass
 
-    # Path 2: ffmpeg (handles HEIC/HEIF/WebP/PNG/JPEG etc. with Lanczos + luminance unsharp)
+    # Path 2: ffmpeg (handles HEIC/HEIF/WebP/PNG/JPEG etc. with Lanczos + optional luminance unsharp)
     ffmpeg = _find_ffmpeg(ffmpeg_path)
     if ffmpeg:
         dims = image_dimensions(source_path, ffmpeg_path=ffmpeg)
         if dims and dims[0] > 0 and dims[1] > 0:
             src_w, src_h = dims
-            if _is_native_size(src_w, src_h) and not needs_format_conversion:
+            if not sharpen and _is_native_size(src_w, src_h) and not needs_format_conversion:
                 return None
-            rx, ry, rw, rh, target_w, target_h = compute_center_crop_and_target(src_w, src_h)
-            vf = (
-                f"crop={rw}:{rh}:{rx}:{ry},"
-                f"scale={target_w}:{target_h}:flags=lanczos,"
-                "unsharp=3:3:0.35:3:3:0.0"
-            )
+            vf_parts: list[str] = []
+            if resize:
+                rx, ry, rw, rh, target_w, target_h = compute_center_crop_and_target(src_w, src_h)
+                vf_parts.append(f"crop={rw}:{rh}:{rx}:{ry}")
+                vf_parts.append(f"scale={target_w}:{target_h}:flags=lanczos")
+            if sharpen:
+                vf_parts.append("unsharp=3:3:0.35:3:3:0.0")
+            vf = ",".join(vf_parts)
             try:
+                cmd = [
+                    ffmpeg,
+                    "-nostdin",
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel", "error",
+                    "-i", source_path,
+                    "-frames:v", "1",
+                ]
+                if vf:
+                    cmd += ["-vf", vf]
+                cmd += ["-q:v", "2", temp_path]
                 res = subprocess.run(
-                    [
-                        ffmpeg,
-                        "-nostdin",
-                        "-y",
-                        "-hide_banner",
-                        "-loglevel", "error",
-                        "-i", source_path,
-                        "-frames:v", "1",
-                        "-vf", vf,
-                        "-q:v", "2",
-                        temp_path,
-                    ],
+                    cmd,
                     capture_output=True,
                     timeout=30,
                 )
@@ -329,12 +345,19 @@ def prepare_for_frame_if_needed(
             pb = pb.apply_embedded_orientation()
             src_w, src_h = pb.get_width(), pb.get_height()
             if src_w > 0 and src_h > 0:
-                if _is_native_size(src_w, src_h) and orig_orient == "1" and not needs_format_conversion:
+                if (
+                    not sharpen
+                    and _is_native_size(src_w, src_h)
+                    and orig_orient == "1"
+                    and not needs_format_conversion
+                ):
                     return None
-                rx, ry, rw, rh, target_w, target_h = compute_center_crop_and_target(src_w, src_h)
-                cropped = pb.new_subpixbuf(rx, ry, rw, rh)
-                resized = cropped.scale_simple(target_w, target_h, GdkPixbuf.InterpType.HYPER)
-                resized.savev(temp_path, "jpeg", ["quality"], [str(JPEG_QUALITY)])
+                out_pb = pb
+                if resize:
+                    rx, ry, rw, rh, target_w, target_h = compute_center_crop_and_target(src_w, src_h)
+                    cropped = pb.new_subpixbuf(rx, ry, rw, rh)
+                    out_pb = cropped.scale_simple(target_w, target_h, GdkPixbuf.InterpType.HYPER)
+                out_pb.savev(temp_path, "jpeg", ["quality"], [str(JPEG_QUALITY)])
                 if os.path.isfile(temp_path):
                     return (temp_path, dest_name)
         except Exception:

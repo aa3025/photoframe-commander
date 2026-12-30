@@ -76,6 +76,45 @@ class ADBClientPushTests(unittest.TestCase):
         client.shutdown_adb_server()
         self.assertEqual(calls, [["disconnect"], ["kill-server"]])
 
+    def test_push_directory_propagates_resize_and_sharpen_flags(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source = Path(temp_dir) / "album"
+            sub = source / "sub"
+            sub.mkdir(parents=True)
+            img = sub / "photo.png"
+            img.write_bytes(b"fake")
+
+            client = ADBClient()
+            client.mkdir = Mock()
+            client.run_adb = Mock(return_value=CommandResult(0, "", ""))
+            client.trigger_media_scan = Mock()
+
+            seen_calls: list[tuple[bool, bool]] = []
+
+            def fake_prepare(_path, ffmpeg_path=None, resize=True, sharpen=False):
+                seen_calls.append((resize, sharpen))
+                return None
+
+            with patch("frame_commander.adb_client.prepare_for_frame_if_needed", side_effect=fake_prepare):
+                client.push(
+                    serial="test-device",
+                    local_path=str(source),
+                    remote_dir="/sdcard/Pictures",
+                    resize_images=True,
+                    sharpen_images=True,
+                )
+                client.push(
+                    serial="test-device",
+                    local_path=str(source),
+                    remote_dir="/sdcard/Pictures",
+                    resize_images=False,
+                    sharpen_images=True,
+                )
+
+        self.assertEqual(seen_calls, [(True, True), (False, True)])
+
 
 if __name__ == "__main__":
     unittest.main()

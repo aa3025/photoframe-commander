@@ -613,6 +613,7 @@ class ADBClient:
         local_path: str,
         remote_dir: str,
         resize_images: bool,
+        sharpen_images: bool = False,
         transcode_videos: bool = False,
         ffmpeg_path: Optional[str] = None,
         is_cancelled: Callable[[], bool] = lambda: False,
@@ -636,6 +637,7 @@ class ADBClient:
                     local_path=child_path,
                     remote_dir=dest_subdir,
                     resize_images=resize_images,
+                    sharpen_images=sharpen_images,
                     transcode_videos=transcode_videos,
                     ffmpeg_path=ffmpeg_path,
                     is_cancelled=is_cancelled,
@@ -669,8 +671,13 @@ class ADBClient:
             temp_to_cleanup = temp_path
             if on_phase_progress:
                 on_phase_progress(f"Uploading {dest_name} to frame…", None)
-        elif resize_images:
-            prepared = prepare_for_frame_if_needed(local_path, ffmpeg_path=ffmpeg_path)
+        elif resize_images or sharpen_images:
+            prepared = prepare_for_frame_if_needed(
+                local_path,
+                ffmpeg_path=ffmpeg_path,
+                resize=resize_images,
+                sharpen=sharpen_images,
+            )
             if prepared:
                 source_path, dest_name = prepared
                 temp_to_cleanup = source_path

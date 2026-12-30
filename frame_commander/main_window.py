@@ -113,8 +113,14 @@ class MainWindow(Gtk.ApplicationWindow):
         self._resize_check = Gtk.CheckButton(label="Resize photos (1280×800)")
         self._resize_check.set_tooltip_text(
             "When copying Linux → Frame, center-crops to 16:10 (landscape) or 10:16 (portrait), "
-            "scales to exact 1280×800 or 800×1280 with subtle sharpening, and converts all non-.jpg "
+            "scales to exact 1280×800 or 800×1280, and converts all non-.jpg "
             "formats (HEIC, JPEG, PNG, WebP, TIFF, etc.) to .jpg at 95% quality."
+        )
+
+        self._sharpen_check = Gtk.CheckButton(label="Sharpen")
+        self._sharpen_check.set_tooltip_text(
+            "When copying Linux → Frame, applies subtle luminance sharpening to photos "
+            "(works with or without Resize photos)."
         )
 
         self._transcode_check = Gtk.CheckButton(label="Transcode videos (H.264)")
@@ -157,6 +163,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self._device_dot,
             self._device_status_label,
             self._resize_check,
+            self._sharpen_check,
             self._transcode_check,
             self._hidden_check,
             self._preview_btn,
@@ -898,14 +905,19 @@ class MainWindow(Gtk.ApplicationWindow):
         source_side = self._active_side
         dest_path = self._inactive_pane.current_path
         resize = source_side is PaneSide.LOCAL and self._resize_check.get_active()
+        sharpen = source_side is PaneSide.LOCAL and self._sharpen_check.get_active()
         transcode = source_side is PaneSide.LOCAL and self._transcode_check.get_active()
 
         def _continue_with_ffmpeg(ffmpeg_path: Optional[str]) -> None:
             verb = "Move" if move else "Copy"
             dest_label = f"Frame: {dest_path}" if source_side is PaneSide.LOCAL else f"Linux: {dest_path}"
             notes: list[str] = []
-            if resize:
-                notes.append("• Images larger than 1280×800 or HEIC/TIFF/WebP will be resized/converted to JPEG.")
+            if resize and sharpen:
+                notes.append("• Photos will be center-cropped, resized to 1280×800 (or 800×1280), sharpened, and saved as .jpg (95%).")
+            elif resize:
+                notes.append("• Photos will be center-cropped, resized to 1280×800 (or 800×1280), and saved as .jpg (95%).")
+            elif sharpen:
+                notes.append("• Photos will be sharpened and saved as .jpg (95%).")
             if transcode:
                 notes.append("• Videos will be transcoded with ffmpeg to H.264/AAC MP4 (max 1280×800).")
             note_text = ("\n\n" + "\n".join(notes)) if notes else ""
@@ -919,6 +931,7 @@ class MainWindow(Gtk.ApplicationWindow):
                         serial=serial,
                         move=move,
                         resize=resize,
+                        sharpen=sharpen,
                         transcode=transcode,
                         ffmpeg_path=ffmpeg_path,
                     )
@@ -947,6 +960,7 @@ class MainWindow(Gtk.ApplicationWindow):
         serial: str,
         move: bool,
         resize: bool,
+        sharpen: bool = False,
         transcode: bool = False,
         ffmpeg_path: Optional[str] = None,
     ) -> None:
@@ -991,6 +1005,7 @@ class MainWindow(Gtk.ApplicationWindow):
                             local_path=item.path,
                             remote_dir=dest_path,
                             resize_images=resize,
+                            sharpen_images=sharpen,
                             transcode_videos=transcode,
                             ffmpeg_path=ffmpeg_path,
                             is_cancelled=lambda: self._cancel_requested,
@@ -1279,6 +1294,7 @@ class MainWindow(Gtk.ApplicationWindow):
             )
 
         resize = self._resize_check.get_active()
+        sharpen = self._sharpen_check.get_active()
         transcode = self._transcode_check.get_active()
 
         def _go(ffmpeg_path: Optional[str]) -> None:
@@ -1289,6 +1305,7 @@ class MainWindow(Gtk.ApplicationWindow):
                 serial=serial,
                 move=False,
                 resize=resize,
+                sharpen=sharpen,
                 transcode=transcode,
                 ffmpeg_path=ffmpeg_path,
             )
