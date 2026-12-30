@@ -627,6 +627,7 @@ final class ADBClient {
         localURL: URL,
         remoteDir: String,
         resizeImages: Bool,
+        sharpenImages: Bool = false,
         transcodeVideos: Bool = false,
         ffmpegPath: String? = nil,
         isCancelled: @escaping () -> Bool = { false },
@@ -658,6 +659,7 @@ final class ADBClient {
                     localURL: child,
                     remoteDir: destSubdir,
                     resizeImages: resizeImages,
+                    sharpenImages: sharpenImages,
                     transcodeVideos: transcodeVideos,
                     ffmpegPath: ffmpegPath,
                     isCancelled: isCancelled,
@@ -689,7 +691,12 @@ final class ADBClient {
             destName = transcoded.destName
             tempToCleanup = transcoded.url
             onPhaseProgress?("Uploading \(destName) to frame…", nil)
-        } else if resizeImages, let prepared = ImageResizer.prepareForFrameIfNeeded(sourceURL: localURL) {
+        } else if (resizeImages || sharpenImages),
+                  let prepared = ImageResizer.prepareForFrameIfNeeded(
+                      sourceURL: localURL,
+                      resize: resizeImages,
+                      sharpen: sharpenImages
+                  ) {
             sourcePath = prepared.url.path
             destName = prepared.destName
             tempToCleanup = prepared.url

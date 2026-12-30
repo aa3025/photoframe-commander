@@ -12,6 +12,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
     private let deviceDot = NSTextField(labelWithString: "●")
     private let deviceStatusLabel = NSTextField(labelWithString: "Checking USB photo frame…")
     private let resizeCheckbox = NSButton(checkboxWithTitle: "Resize photos (1280×800)", target: nil, action: nil)
+    private let sharpenCheckbox = NSButton(checkboxWithTitle: "Sharpen", target: nil, action: nil)
     private let transcodeCheckbox = NSButton(checkboxWithTitle: "Transcode videos (H.264)", target: nil, action: nil)
     private let hiddenCheckbox = NSButton(checkboxWithTitle: "Hidden", target: nil, action: nil)
     private let previewToggleButton = NSButton(title: "Preview (F3)", target: nil, action: nil)
@@ -108,6 +109,11 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
         resizeCheckbox.toolTip = "When copying Mac → Frame, center-crops to 16:10 (landscape) or 10:16 (portrait), scales to exact 1280×800 or 800×1280, and converts all non-.jpg image formats (HEIC, JPEG, PNG, WebP, TIFF, etc.) to .jpg at 95% quality."
         resizeCheckbox.translatesAutoresizingMaskIntoConstraints = false
 
+        sharpenCheckbox.state = .off
+        sharpenCheckbox.font = NSFont.systemFont(ofSize: 12)
+        sharpenCheckbox.toolTip = "When copying Mac → Frame, applies subtle luminance sharpening to photos (works with or without Resize photos)."
+        sharpenCheckbox.translatesAutoresizingMaskIntoConstraints = false
+
         transcodeCheckbox.state = .off
         transcodeCheckbox.font = NSFont.systemFont(ofSize: 12)
         transcodeCheckbox.toolTip = "When copying Mac → Frame, transcodes videos via ffmpeg to PF1001-compatible H.264/AAC MP4 (max 1280×800) with live progress."
@@ -159,6 +165,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
         topBar.addSubview(deviceDot)
         topBar.addSubview(deviceStatusLabel)
         topBar.addSubview(resizeCheckbox)
+        topBar.addSubview(sharpenCheckbox)
         topBar.addSubview(transcodeCheckbox)
         topBar.addSubview(hiddenCheckbox)
         topBar.addSubview(previewToggleButton)
@@ -271,7 +278,10 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
             transcodeCheckbox.trailingAnchor.constraint(equalTo: hiddenCheckbox.leadingAnchor, constant: -10),
             transcodeCheckbox.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
 
-            resizeCheckbox.trailingAnchor.constraint(equalTo: transcodeCheckbox.leadingAnchor, constant: -10),
+            sharpenCheckbox.trailingAnchor.constraint(equalTo: transcodeCheckbox.leadingAnchor, constant: -10),
+            sharpenCheckbox.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+
+            resizeCheckbox.trailingAnchor.constraint(equalTo: sharpenCheckbox.leadingAnchor, constant: -10),
             resizeCheckbox.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
 
             mainSplitView.topAnchor.constraint(equalTo: topBar.bottomAnchor),
@@ -843,6 +853,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
         let sourceSide = activeSide
         let destPath = inactivePane.currentPath
         let resize = (sourceSide == .mac) && (resizeCheckbox.state == .on)
+        let sharpen = (sourceSide == .mac) && (sharpenCheckbox.state == .on)
         let transcode = (sourceSide == .mac) && (transcodeCheckbox.state == .on)
 
         var ffmpegPath: String?
@@ -857,8 +868,12 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
         let verb = move ? "Move" : "Copy"
         let destLabel = sourceSide == .mac ? "Frame: \(destPath)" : "Mac: \(destPath)"
         var notes: [String] = []
-        if resize {
-            notes.append("• Images larger than 1280×800 or HEIC will be resized/converted to JPEG.")
+        if resize && sharpen {
+            notes.append("• Photos will be center-cropped, resized to 1280×800 (or 800×1280), sharpened, and saved as .jpg (95%).")
+        } else if resize {
+            notes.append("• Photos will be center-cropped, resized to 1280×800 (or 800×1280), and saved as .jpg (95%).")
+        } else if sharpen {
+            notes.append("• Photos will be sharpened and saved as .jpg (95%).")
         }
         if transcode {
             notes.append("• Videos will be transcoded with ffmpeg to H.264/AAC MP4 (max 1280×800).")
@@ -881,6 +896,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
             serial: serial,
             move: move,
             resize: resize,
+            sharpen: sharpen,
             transcode: transcode,
             ffmpegPath: ffmpegPath
         )
@@ -893,6 +909,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
         serial: String,
         move: Bool,
         resize: Bool,
+        sharpen: Bool = false,
         transcode: Bool = false,
         ffmpegPath: String? = nil
     ) {
@@ -929,6 +946,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
                             localURL: localURL,
                             remoteDir: destPath,
                             resizeImages: resize,
+                            sharpenImages: sharpen,
                             transcodeVideos: transcode,
                             ffmpegPath: ffmpegPath,
                             isCancelled: { [weak self] in self?.cancelRequested == true },
@@ -1231,6 +1249,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
             return FileEntry(name: url.lastPathComponent, path: url.path, isDirectory: isDir.boolValue, size: size, modifiedDate: nil)
         }
         let resize = (resizeCheckbox.state == .on)
+        let sharpen = (sharpenCheckbox.state == .on)
         let transcode = (transcodeCheckbox.state == .on)
         var ffmpegPath: String?
         if transcode && entries.contains(where: { $0.isVideo || $0.isDirectory }) {
@@ -1244,6 +1263,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
             serial: serial,
             move: false,
             resize: resize,
+            sharpen: sharpen,
             transcode: transcode,
             ffmpegPath: ffmpegPath
         )

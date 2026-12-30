@@ -13,11 +13,18 @@ enum ImageResizer {
     private static let srgbColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
     private static let ciContext = CIContext(options: [.workingColorSpace: srgbColorSpace])
 
-    /// Center-crops an image to the frame's native 16:10 (landscape) or 10:16 (portrait) aspect
-    /// ratio—trimming symmetrically from both sides around the center—then scales it (down or up)
-    /// to exact 1280×800 or 800×1280, applying EXIF orientation and writing a high-quality JPEG.
-    /// Returns `(tempFileURL, destinationFileName)` or `nil` if the original file is already exact.
-    static func prepareForFrameIfNeeded(sourceURL: URL) -> (url: URL, destName: String)? {
+    /// Optionally center-crops an image to the frame's native 16:10 (landscape) or 10:16 (portrait)
+    /// aspect ratio—trimming symmetrically from both sides around the center—and scales it (down or up)
+    /// to exact 1280×800 or 800×1280, optionally applies subtle luminance sharpening, applies EXIF
+    /// orientation, and writes a high-quality JPEG (95%).
+    /// Returns `(tempFileURL, destinationFileName)` or `nil` if no processing is needed.
+    static func prepareForFrameIfNeeded(
+        sourceURL: URL,
+        resize: Bool = true,
+        sharpen: Bool = false
+    ) -> (url: URL, destName: String)? {
+        guard resize || sharpen else { return nil }
+
         let ext = sourceURL.pathExtension.lowercased()
         guard FileEntry.imageExtensions.contains(ext) else { return nil }
 
@@ -36,11 +43,11 @@ enum ImageResizer {
         let effH = isRotated ? rawW : rawH
         let longestSide = max(effW, effH)
 
-        let needsFormatConversion = (ext != "jpg")
+        let needsFormatConversion = (sourceURL.pathExtension != "jpg")
         let isAlreadyNativeSize = (effW == nativeLongSide && effH == nativeShortSide)
             || (effW == nativeShortSide && effH == nativeLongSide)
 
-        if isAlreadyNativeSize && orientation == 1 && !needsFormatConversion {
+        if !sharpen && isAlreadyNativeSize && orientation == 1 && !needsFormatConversion {
             return nil
         }
 
@@ -68,72 +75,78 @@ enum ImageResizer {
         let srcH = oriented.height
         guard srcW > 0 && srcH > 0 else { return nil }
 
-        // 1. Center-crop symmetrically to 16:10 (landscape) or 10:16 (portrait)
-        let isLandscape = srcW >= srcH
-        let targetW = isLandscape ? nativeLongSide : nativeShortSide
-        let targetH = isLandscape ? nativeShortSide : nativeLongSide
-        let targetRatio = Double(targetW) / Double(targetH)
-        let srcRatio = Double(srcW) / Double(srcH)
+        var cgImage: CGImage = oriented
 
-        let cropX: Double
-        let cropY: Double
-        let cropW: Double
-        let cropH: Double
+        if resize {
+            // 1. Center-crop symmetrically to 16:10 (landscape) or 10:16 (portrait)
+            let isLandscape = srcW >= srcH
+            let targetW = isLandscape ? nativeLongSide : nativeShortSide
+            let targetH = isLandscape ? nativeShortSide : nativeLongSide
+            let targetRatio = Double(targetW) / Double(targetH)
+            let srcRatio = Double(srcW) / Double(srcH)
 
-        if srcRatio > targetRatio {
-            // Wider than target ratio: crop equal amounts from left and right
-            cropH = Double(srcH)
-            cropW = cropH * targetRatio
-            cropX = (Double(srcW) - cropW) / 2.0
-            cropY = 0.0
-        } else {
-            // Taller than target ratio: crop equal amounts from top and bottom
-            cropW = Double(srcW)
-            cropH = cropW / targetRatio
-            cropX = 0.0
-            cropY = (Double(srcH) - cropH) / 2.0
+            let cropX: Double
+            let cropY: Double
+            let cropW: Double
+            let cropH: Double
+
+            if srcRatio > targetRatio {
+                // Wider than target ratio: crop equal amounts from left and right
+                cropH = Double(srcH)
+                cropW = cropH * targetRatio
+                cropX = (Double(srcW) - cropW) / 2.0
+                cropY = 0.0
+            } else {
+                // Taller than target ratio: crop equal amounts from top and bottom
+                cropW = Double(srcW)
+                cropH = cropW / targetRatio
+                cropX = 0.0
+                cropY = (Double(srcH) - cropH) / 2.0
+            }
+
+            let rx = max(0.0, min(Double(srcW - 1), round(cropX)))
+            let ry = max(0.0, min(Double(srcH - 1), round(cropY)))
+            let rw = max(1.0, min(Double(srcW) - rx, round(cropW)))
+            let rh = max(1.0, min(Double(srcH) - ry, round(cropH)))
+            let cropRect = CGRect(x: rx, y: ry, width: rw, height: rh)
+
+            guard let cropped = oriented.cropping(to: cropRect) else {
+                return nil
+            }
+
+            // 2. Resize (downscale or upscale) to exact native dimensions (1280×800 or 800×1280)
+            let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue
+            guard let ctx = CGContext(
+                data: nil,
+                width: targetW,
+                height: targetH,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: srgbColorSpace,
+                bitmapInfo: bitmapInfo
+            ) else {
+                return nil
+            }
+            ctx.interpolationQuality = .high
+            ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: targetW, height: targetH))
+
+            guard let resizedImage = ctx.makeImage() else {
+                return nil
+            }
+            cgImage = resizedImage
         }
 
-        let rx = max(0.0, min(Double(srcW - 1), round(cropX)))
-        let ry = max(0.0, min(Double(srcH - 1), round(cropY)))
-        let rw = max(1.0, min(Double(srcW) - rx, round(cropW)))
-        let rh = max(1.0, min(Double(srcH) - ry, round(cropH)))
-        let cropRect = CGRect(x: rx, y: ry, width: rw, height: rh)
-
-        guard let cropped = oriented.cropping(to: cropRect) else {
-            return nil
-        }
-
-        // 2. Resize (downscale or upscale) to exact native dimensions (1280×800 or 800×1280)
-        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue
-        guard let ctx = CGContext(
-            data: nil,
-            width: targetW,
-            height: targetH,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: srgbColorSpace,
-            bitmapInfo: bitmapInfo
-        ) else {
-            return nil
-        }
-        ctx.interpolationQuality = .high
-        ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: targetW, height: targetH))
-
-        guard let resizedImage = ctx.makeImage() else {
-            return nil
-        }
-
-        // 3. Apply subtle luminance sharpening (avoids color fringing)
-        var cgImage = resizedImage
-        let ciInput = CIImage(cgImage: resizedImage)
-        if let filter = CIFilter(name: "CISharpenLuminance") {
-            filter.setValue(ciInput, forKey: kCIInputImageKey)
-            filter.setValue(sharpenAmount, forKey: kCIInputSharpnessKey)
-            filter.setValue(sharpenRadius, forKey: kCIInputRadiusKey)
-            if let output = filter.outputImage?.cropped(to: ciInput.extent),
-               let sharpened = ciContext.createCGImage(output, from: ciInput.extent) {
-                cgImage = sharpened
+        // 3. Optionally apply subtle luminance sharpening (avoids color fringing)
+        if sharpen {
+            let ciInput = CIImage(cgImage: cgImage)
+            if let filter = CIFilter(name: "CISharpenLuminance") {
+                filter.setValue(ciInput, forKey: kCIInputImageKey)
+                filter.setValue(sharpenAmount, forKey: kCIInputSharpnessKey)
+                filter.setValue(sharpenRadius, forKey: kCIInputRadiusKey)
+                if let output = filter.outputImage?.cropped(to: ciInput.extent),
+                   let sharpened = ciContext.createCGImage(output, from: ciInput.extent) {
+                    cgImage = sharpened
+                }
             }
         }
 
