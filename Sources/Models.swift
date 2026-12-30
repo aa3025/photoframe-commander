@@ -83,6 +83,15 @@ struct DeviceInfo: Equatable {
     let model: String
     let androidVersion: String
     let product: String
+    let isAsleep: Bool
+
+    init(serial: String, model: String, androidVersion: String, product: String, isAsleep: Bool = false) {
+        self.serial = serial
+        self.model = model
+        self.androidVersion = androidVersion
+        self.product = product
+        self.isAsleep = isAsleep
+    }
 }
 
 struct DiskUsageInfo: Equatable {

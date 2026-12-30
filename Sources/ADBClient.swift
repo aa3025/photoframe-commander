@@ -4,6 +4,7 @@ import Darwin
 enum ADBError: LocalizedError {
     case adbNotFound
     case noDeviceConnected
+    case timedOut
     case commandFailed(String)
 
     var errorDescription: String? {
@@ -12,6 +13,8 @@ enum ADBError: LocalizedError {
             return "Could not find `adb`. Please install android-platform-tools (e.g. via MacPorts or Homebrew)."
         case .noDeviceConnected:
             return "No Android photo frame connected over USB."
+        case .timedOut:
+            return "ADB command timed out."
         case .commandFailed(let msg):
             return msg.isEmpty ? "ADB command failed." : msg
         }
@@ -71,7 +74,7 @@ final class ADBClient {
         return nil
     }
 
-    func runADB(_ arguments: [String], serial: String? = nil) throws -> CommandResult {
+    func runADB(_ arguments: [String], serial: String? = nil, timeout: TimeInterval? = nil) throws -> CommandResult {
         guard let adbPath = findADBPath() else {
             throw ADBError.adbNotFound
         }
@@ -108,7 +111,21 @@ final class ADBClient {
         }
 
         try process.run()
-        process.waitUntilExit()
+
+        if let timeout = timeout {
+            let exitSem = DispatchSemaphore(value: 0)
+            DispatchQueue.global(qos: .userInitiated).async {
+                process.waitUntilExit()
+                exitSem.signal()
+            }
+            if exitSem.wait(timeout: .now() + timeout) == .timedOut {
+                process.terminate()
+                _ = exitSem.wait(timeout: .now() + 1.0)
+                throw ADBError.timedOut
+            }
+        } else {
+            process.waitUntilExit()
+        }
         group.wait()
 
         let stdout = String(data: outData, encoding: .utf8) ?? ""
@@ -117,20 +134,28 @@ final class ADBClient {
     }
 
     func detectDevice() throws -> DeviceInfo? {
-        let res = try runADB(["devices", "-l"])
+        let res = try runADB(["devices", "-l"], timeout: 5.0)
         let lines = res.stdout
             .replacingOccurrences(of: "\r", with: "")
             .components(separatedBy: "\n")
 
+        var candidates: [(serial: String, model: String, product: String)] = []
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty || trimmed.hasPrefix("List of devices") || trimmed.hasPrefix("*") {
                 continue
             }
             let parts = trimmed.split(whereSeparator: { $0.isWhitespace })
-            guard parts.count >= 2, parts[1] == "device" else { continue }
-
+            guard parts.count >= 2 else { continue }
             let serial = String(parts[0])
+            let state = String(parts[1])
+
+            if state == "offline" && serial.contains(":") {
+                _ = try? runADB(["disconnect", serial], timeout: 3.0)
+                continue
+            }
+            guard state == "device" else { continue }
+
             var model = "Android Frame"
             var product = ""
             for token in parts.dropFirst(2) {
@@ -140,13 +165,43 @@ final class ADBClient {
                     product = String(token.dropFirst("product:".count))
                 }
             }
+            candidates.append((serial: serial, model: model, product: product))
+        }
 
-            let verRes = try? runADB(["shell", "getprop ro.build.version.release"], serial: serial)
-            let version = verRes?.stdout
-                .replacingOccurrences(of: "\r", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-
-            return DeviceInfo(serial: serial, model: model, androidVersion: version, product: product)
+        for cand in candidates {
+            do {
+                let probeCmd = "printf \"VER=%s\\n\" \"$(getprop ro.build.version.release)\"; dumpsys power 2>/dev/null | grep mWakefulness="
+                let verRes = try runADB(["shell", probeCmd], serial: cand.serial, timeout: 3.0)
+                if verRes.status == 0 {
+                    var version = ""
+                    var isAsleep = false
+                    for ln in verRes.stdout.replacingOccurrences(of: "\r", with: "").components(separatedBy: "\n") {
+                        let s = ln.trimmingCharacters(in: .whitespaces)
+                        if s.hasPrefix("VER=") {
+                            version = String(s.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+                        } else if let range = s.range(of: "mWakefulness=") {
+                            let stateVal = String(s[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+                            isAsleep = (stateVal != "Awake")
+                        }
+                    }
+                    return DeviceInfo(
+                        serial: cand.serial,
+                        model: cand.model,
+                        androidVersion: version,
+                        product: cand.product,
+                        isAsleep: isAsleep
+                    )
+                }
+            } catch ADBError.timedOut {
+                // Prune stale/zombie Wi-Fi ADB session (e.g. frame rebooted or got a new DHCP IP)
+                if cand.serial.contains(":") {
+                    _ = try? runADB(["disconnect", cand.serial], timeout: 3.0)
+                }
+            } catch {
+                if cand.serial.contains(":") {
+                    _ = try? runADB(["disconnect", cand.serial], timeout: 3.0)
+                }
+            }
         }
         return nil
     }
@@ -178,17 +233,49 @@ final class ADBClient {
         _ = try? runADB(["kill-server"])
     }
 
-    func powerOff(serial: String) throws {
-        let res = try runADB(["shell", "svc power shutdown || reboot -p"], serial: serial)
-        if res.status != 0 && !res.stderr.isEmpty {
+    private func isExpectedDisconnectError(_ stderr: String) -> Bool {
+        let low = stderr.lowercased()
+        let tokens = ["closed", "offline", "broken pipe", "reset by peer", "not found"]
+        return tokens.contains { low.contains($0) }
+    }
+
+    func sleepScreen(serial: String) throws {
+        let res = try runADB(["shell", "input keyevent 223"], serial: serial, timeout: 8.0)
+        if res.status != 0 && !res.stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw ADBError.commandFailed(res.stderr)
         }
     }
 
-    func reboot(serial: String) throws {
-        let res = try runADB(["shell", "svc power reboot || reboot"], serial: serial)
-        if res.status != 0 && !res.stderr.isEmpty {
+    func wakeScreen(serial: String) throws {
+        let res = try runADB(["shell", "input keyevent 224"], serial: serial, timeout: 8.0)
+        if res.status != 0 && !res.stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw ADBError.commandFailed(res.stderr)
+        }
+    }
+
+    func powerOff(serial: String) throws {
+        do {
+            let res = try runADB(["shell", "svc power shutdown || reboot -p"], serial: serial, timeout: 5.0)
+            if res.status != 0 && !res.stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !isExpectedDisconnectError(res.stderr) {
+                throw ADBError.commandFailed(res.stderr)
+            }
+        } catch ADBError.timedOut {
+            // Expected over Wi-Fi ADB: frame drops network mid-shutdown without closing TCP
+            return
+        }
+    }
+
+    func reboot(serial: String) throws {
+        do {
+            let res = try runADB(["shell", "svc power reboot || reboot"], serial: serial, timeout: 5.0)
+            if res.status != 0 && !res.stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !isExpectedDisconnectError(res.stderr) {
+                throw ADBError.commandFailed(res.stderr)
+            }
+        } catch ADBError.timedOut {
+            // Expected over Wi-Fi ADB: frame drops network mid-reboot without closing TCP
+            return
         }
     }
 

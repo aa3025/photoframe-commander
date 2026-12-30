@@ -145,7 +145,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
         powerButton.controlSize = .regular
         powerButton.image = NSImage(systemSymbolName: "power", accessibilityDescription: "Power")
         powerButton.imagePosition = .imageLeading
-        powerButton.toolTip = "Gracefully power off or reboot the connected photo frame."
+        powerButton.toolTip = "Sleep/wake the display, reboot, or gracefully power off the connected photo frame."
         powerButton.target = self
         powerButton.action = #selector(powerMenuAction)
         powerButton.translatesAutoresizingMaskIntoConstraints = false
@@ -356,7 +356,8 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
                         let verStr = dev.androidVersion.isEmpty ? "" : " Android \(dev.androidVersion)"
                         let hasSD = storages.contains { ($0.kind == .externalSD || $0.kind == .usbDrive) && $0.isAvailable }
                         let sdBadge = hasSD ? " • SD" : ""
-                        self.deviceStatusLabel.stringValue = "\(dev.model)\(verStr) (\(transport): \(dev.serial))\(sdBadge)"
+                        let sleepBadge = dev.isAsleep ? " • Sleeping" : ""
+                        self.deviceStatusLabel.stringValue = "\(dev.model)\(verStr) (\(transport): \(dev.serial))\(sdBadge)\(sleepBadge)"
                         self.framePane.updateFrameStorages(storages)
 
                         if previousSerial != dev.serial || initialLoad {
@@ -574,6 +575,54 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
         }
     }
 
+    @objc func sleepScreenAction() {
+        guard !isTransferring else { return }
+        guard let device = connectedDevice else {
+            showError("No photo frame connected.")
+            return
+        }
+        executeScreenPower(serial: device.serial, sleep: true)
+    }
+
+    @objc func wakeScreenAction() {
+        guard !isTransferring else { return }
+        guard let device = connectedDevice else {
+            showError("No photo frame connected.")
+            return
+        }
+        executeScreenPower(serial: device.serial, sleep: false)
+    }
+
+    private func executeScreenPower(serial: String, sleep: Bool) {
+        isTransferring = true
+        progressContainer.isHidden = false
+        progressIndicator.isIndeterminate = true
+        progressIndicator.startAnimation(nil)
+        progressLabel.stringValue = sleep ? "Putting frame screen to sleep…" : "Waking frame screen…"
+        setControlsEnabled(false)
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                if sleep {
+                    try ADBClient.shared.sleepScreen(serial: serial)
+                } else {
+                    try ADBClient.shared.wakeScreen(serial: serial)
+                }
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.finishWifiProgress()
+                    self.pollDevice(initialLoad: false)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.finishWifiProgress()
+                    self.showError(error.localizedDescription)
+                }
+            }
+        }
+    }
+
     @objc func powerMenuAction() {
         guard !isTransferring else { return }
         guard let device = connectedDevice else {
@@ -581,19 +630,28 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
             return
         }
 
+        let screenBtn = device.isAsleep ? "Wake Screen" : "Sleep Screen"
+        let stateDesc = device.isAsleep ? "currently asleep (Wi-Fi active)" : "currently awake"
+
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Power Control — \(device.model)"
-        alert.informativeText = "Choose whether to gracefully power off or reboot the photo frame (\(device.serial))."
-        alert.addButton(withTitle: "Power Off")
+        alert.informativeText = "Frame (\(device.serial)) is \(stateDesc).\n\nSleep turns the display off while keeping Wi-Fi active so you can wake it remotely later."
+        alert.addButton(withTitle: screenBtn)
         alert.addButton(withTitle: "Reboot")
+        alert.addButton(withTitle: "Power Off")
         alert.addButton(withTitle: "Cancel")
 
         let response = alert.runModal()
-        if response == .alertFirstButtonReturn {
-            executePowerCommand(serial: device.serial, reboot: false)
-        } else if response == .alertSecondButtonReturn {
+        switch response {
+        case .alertFirstButtonReturn:
+            executeScreenPower(serial: device.serial, sleep: !device.isAsleep)
+        case .alertSecondButtonReturn:
             executePowerCommand(serial: device.serial, reboot: true)
+        case .alertThirdButtonReturn:
+            executePowerCommand(serial: device.serial, reboot: false)
+        default:
+            break
         }
     }
 

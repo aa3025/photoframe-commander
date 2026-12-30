@@ -51,7 +51,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cmdMenu.addItem(withTitle: "Enable Persistent Wi-Fi ADB (USB)", action: #selector(cmdEnablePersistentWifi), keyEquivalent: "")
         cmdMenu.addItem(withTitle: "Disconnect Wi-Fi ADB", action: #selector(cmdDisconnectWifi), keyEquivalent: "")
         cmdMenu.addItem(withTitle: "Sync Frame Gallery", action: #selector(cmdSyncGallery), keyEquivalent: "s")
-        cmdMenu.addItem(withTitle: "Power Off / Reboot Frame…", action: #selector(cmdPower), keyEquivalent: "")
+        cmdMenu.addItem(withTitle: "Sleep Frame Screen", action: #selector(cmdSleepScreen), keyEquivalent: "")
+        cmdMenu.addItem(withTitle: "Wake Frame Screen", action: #selector(cmdWakeScreen), keyEquivalent: "")
+        cmdMenu.addItem(withTitle: "Power / Sleep Control…", action: #selector(cmdPower), keyEquivalent: "")
         cmdMenu.addItem(withTitle: "Toggle Photo Preview", action: #selector(cmdTogglePreview), keyEquivalent: "p")
         cmdMenu.addItem(withTitle: "Set FFmpeg Executable…", action: #selector(cmdSetFFmpeg), keyEquivalent: "")
         cmdMenu.addItem(.separator())
@@ -79,6 +81,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func cmdEnablePersistentWifi() { mainWindowController?.enablePersistentWifiAction() }
     @objc private func cmdDisconnectWifi() { mainWindowController?.disconnectWifiAction() }
     @objc private func cmdSyncGallery() { mainWindowController?.syncGalleryClicked() }
+    @objc private func cmdSleepScreen() { mainWindowController?.sleepScreenAction() }
+    @objc private func cmdWakeScreen() { mainWindowController?.wakeScreenAction() }
     @objc private func cmdPower() { mainWindowController?.powerMenuAction() }
     @objc private func cmdTogglePreview() { mainWindowController?.togglePreviewAction() }
     @objc private func cmdSetFFmpeg() { mainWindowController?.chooseFFmpegPathAction() }
