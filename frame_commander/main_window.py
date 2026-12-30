@@ -975,8 +975,54 @@ class MainWindow(Gtk.ApplicationWindow):
 
         def _worker() -> None:
             errors: list[str] = []
-            total = float(max(1, len(items)))
             pushed_any_video = False
+            verb = "Moving" if move else "Copying"
+
+            total_files = len(items)
+            if source_side is PaneSide.LOCAL:
+                GLib.idle_add(
+                    self._update_transfer_progress,
+                    f"Counting files in {len(items)} item(s)…",
+                    None,
+                )
+                total_files = adb_client.count_local_files([it.path for it in items])
+
+            denom = float(max(1, total_files))
+            completed_files = 0
+
+            def _on_file_event(
+                phase: str,
+                file_name: str,
+                action: Optional[str],
+                sub_frac: Optional[float],
+            ) -> None:
+                nonlocal completed_files
+                if phase == "preparing":
+                    current = min(completed_files + 1, max(1, total_files))
+                    pct_text = f" — {int(round(sub_frac * 100))}%" if sub_frac is not None else ""
+                    frac = (completed_files + (sub_frac or 0.0) * 0.75) / denom
+                    GLib.idle_add(
+                        self._update_transfer_progress,
+                        f"{action or 'Processing'} ({current}/{total_files}): {file_name}{pct_text}",
+                        frac,
+                    )
+                elif phase == "uploading":
+                    current = min(completed_files + 1, max(1, total_files))
+                    frac = (completed_files + 0.5) / denom
+                    GLib.idle_add(
+                        self._update_transfer_progress,
+                        f"{verb} ({current}/{total_files}): {file_name}",
+                        frac,
+                    )
+                elif phase == "finished":
+                    completed_files += 1
+                    done = completed_files
+                    frac = done / denom
+                    GLib.idle_add(
+                        self._update_transfer_progress,
+                        f"{verb} ({done}/{total_files}): {file_name}",
+                        frac,
+                    )
 
             for idx, item in enumerate(items):
                 if self._cancel_requested:
@@ -984,22 +1030,15 @@ class MainWindow(Gtk.ApplicationWindow):
                 if item.is_video or item.is_directory:
                     pushed_any_video = True
 
-                verb = "Moving" if move else "Copying"
-                GLib.idle_add(
-                    self._update_transfer_progress,
-                    f"{verb} ({idx + 1}/{len(items)}): {item.name}",
-                    idx / total,
-                )
+                if source_side is not PaneSide.LOCAL or total_files == 0:
+                    GLib.idle_add(
+                        self._update_transfer_progress,
+                        f"{verb} ({idx + 1}/{len(items)}): {item.name}",
+                        idx / float(max(1, len(items))),
+                    )
 
                 try:
                     if source_side is PaneSide.LOCAL:
-                        def _on_phase(text: str, frac: Optional[float], i: int = idx) -> None:
-                            GLib.idle_add(
-                                self._update_transfer_progress,
-                                f"({i + 1}/{len(items)}) {text}",
-                                frac,
-                            )
-
                         adb_client.push(
                             serial=serial,
                             local_path=item.path,
@@ -1009,7 +1048,7 @@ class MainWindow(Gtk.ApplicationWindow):
                             transcode_videos=transcode,
                             ffmpeg_path=ffmpeg_path,
                             is_cancelled=lambda: self._cancel_requested,
-                            on_phase_progress=_on_phase,
+                            on_file_event=_on_file_event,
                         )
                         if move:
                             self._trash_or_remove_local(item.path)

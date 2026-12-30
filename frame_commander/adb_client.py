@@ -21,6 +21,7 @@ from urllib.parse import quote
 from .config import config
 from .image_resizer import prepare_for_frame_if_needed
 from .models import (
+    IMAGE_EXTENSIONS,
     VIDEO_EXTENSIONS,
     DeviceInfo,
     DiskUsageInfo,
@@ -607,6 +608,22 @@ class ADBClient:
             )
         return entries
 
+    def count_local_files(self, paths: list[str]) -> int:
+        """Recursively counts all files under `paths`, matching `push(...)` traversal."""
+        total = 0
+        for p in paths:
+            if not os.path.exists(p):
+                continue
+            if os.path.isdir(p):
+                try:
+                    children = [os.path.join(p, name) for name in os.listdir(p)]
+                except OSError:
+                    continue
+                total += self.count_local_files(children)
+            else:
+                total += 1
+        return total
+
     def push(
         self,
         serial: str,
@@ -618,6 +635,7 @@ class ADBClient:
         ffmpeg_path: Optional[str] = None,
         is_cancelled: Callable[[], bool] = lambda: False,
         on_phase_progress: Optional[Callable[[str, Optional[float]], None]] = None,
+        on_file_event: Optional[Callable[[str, str, Optional[str], Optional[float]], None]] = None,
     ) -> None:
         if is_cancelled():
             raise TranscodeCancelledError()
@@ -642,6 +660,7 @@ class ADBClient:
                     ffmpeg_path=ffmpeg_path,
                     is_cancelled=is_cancelled,
                     on_phase_progress=on_phase_progress,
+                    on_file_event=on_file_event,
                 )
             return
 
@@ -655,11 +674,15 @@ class ADBClient:
                 raise FFmpegNotFoundError()
             if on_phase_progress:
                 on_phase_progress(f"Transcoding {filename}… 0%", 0.0)
+            if on_file_event:
+                on_file_event("preparing", filename, "Transcoding", 0.0)
 
             def _progress(frac: float) -> None:
                 if on_phase_progress:
                     pct = int(round(frac * 100))
                     on_phase_progress(f"Transcoding {filename}… {pct}%", frac)
+                if on_file_event:
+                    on_file_event("preparing", filename, "Transcoding", frac)
 
             temp_path, dest_name = video_transcoder.transcode_for_frame(
                 source_path=local_path,
@@ -671,7 +694,13 @@ class ADBClient:
             temp_to_cleanup = temp_path
             if on_phase_progress:
                 on_phase_progress(f"Uploading {dest_name} to frame…", None)
-        elif resize_images or sharpen_images:
+        elif (resize_images or sharpen_images) and ext in IMAGE_EXTENSIONS:
+            if resize_images:
+                prep_action = "Resizing & sharpening" if sharpen_images else "Resizing"
+            else:
+                prep_action = "Sharpening"
+            if on_file_event:
+                on_file_event("preparing", filename, prep_action, None)
             prepared = prepare_for_frame_if_needed(
                 local_path,
                 ffmpeg_path=ffmpeg_path,
@@ -692,12 +721,17 @@ class ADBClient:
             if is_cancelled():
                 raise TranscodeCancelledError()
 
+            if on_file_event:
+                on_file_event("uploading", dest_name, None, None)
+
             remote_target = Formatters.join_posix(remote_dir, dest_name)
             res = self.run_adb(["push", source_path, remote_target], serial=serial)
             if res.status != 0:
                 raise ADBError(res.stderr.strip() or res.stdout.strip() or "adb push failed.")
 
             self.trigger_media_scan(serial=serial, remote_path=remote_target)
+            if on_file_event:
+                on_file_event("finished", dest_name, None, None)
         finally:
             if temp_to_cleanup and os.path.exists(temp_to_cleanup):
                 try:

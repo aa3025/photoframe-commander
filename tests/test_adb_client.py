@@ -115,6 +115,46 @@ class ADBClientPushTests(unittest.TestCase):
 
         self.assertEqual(seen_calls, [(True, True), (False, True)])
 
+    def test_count_local_files_and_per_file_events_across_subfolders(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            f1 = root / "folder1"
+            f2 = root / "folder2" / "nested"
+            f1.mkdir(parents=True)
+            f2.mkdir(parents=True)
+            (f1 / "a.jpg").write_bytes(b"1")
+            (f1 / "b.jpg").write_bytes(b"2")
+            (f2 / "c.jpg").write_bytes(b"3")
+
+            client = ADBClient()
+            self.assertEqual(client.count_local_files([str(f1), str(root / "folder2")]), 3)
+
+            client.mkdir = Mock()
+            client.run_adb = Mock(return_value=CommandResult(0, "", ""))
+            client.trigger_media_scan = Mock()
+
+            events: list[tuple[str, str]] = []
+            for folder in (f1, root / "folder2"):
+                client.push(
+                    serial="test-device",
+                    local_path=str(folder),
+                    remote_dir="/sdcard/Pictures",
+                    resize_images=False,
+                    on_file_event=lambda phase, name, _act, _sub: events.append((phase, name)),
+                )
+
+        self.assertEqual(
+            events,
+            [
+                ("uploading", "a.jpg"),
+                ("finished", "a.jpg"),
+                ("uploading", "b.jpg"),
+                ("finished", "b.jpg"),
+                ("uploading", "c.jpg"),
+                ("finished", "c.jpg"),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
