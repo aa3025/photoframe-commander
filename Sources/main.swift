@@ -15,6 +15,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        mainWindowController = nil
+        ADBClient.shared.shutdownADBServer()
+    }
+
     private func setupMainMenu() {
         let mainMenu = NSMenu()
 

@@ -1,15 +1,22 @@
 import Foundation
+import CoreGraphics
+import CoreImage
 import ImageIO
 import CoreServices
 import UniformTypeIdentifiers
 
 enum ImageResizer {
-    static let maxWidth = 1280
-    static let maxHeight = 800
+    static let nativeLongSide = 1280
+    static let nativeShortSide = 800
+    static let sharpenAmount: Double = 0.35
+    static let sharpenRadius: Double = 1.2
+    private static let srgbColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    private static let ciContext = CIContext(options: [.workingColorSpace: srgbColorSpace])
 
-    /// Resizes an image to fit within 1280x800 (preserving aspect ratio, never upscaling,
-    /// applying EXIF orientation) and writes it as a high-quality JPEG to a temporary file.
-    /// Returns `(tempFileURL, destinationFileName)` or `nil` if the original file should be pushed as-is.
+    /// Center-crops an image to the frame's native 16:10 (landscape) or 10:16 (portrait) aspect
+    /// ratio—trimming symmetrically from both sides around the center—then scales it (down or up)
+    /// to exact 1280×800 or 800×1280, applying EXIF orientation and writing a high-quality JPEG.
+    /// Returns `(tempFileURL, destinationFileName)` or `nil` if the original file is already exact.
     static func prepareForFrameIfNeeded(sourceURL: URL) -> (url: URL, destName: String)? {
         let ext = sourceURL.pathExtension.lowercased()
         guard FileEntry.imageExtensions.contains(ext) else { return nil }
@@ -27,36 +34,107 @@ enum ImageResizer {
         let isRotated = (orientation >= 5 && orientation <= 8)
         let effW = isRotated ? rawH : rawW
         let effH = isRotated ? rawW : rawH
+        let longestSide = max(effW, effH)
 
-        let needsFormatConversion = (ext == "heic" || ext == "heif" || ext == "tif" || ext == "tiff" || ext == "webp")
-        let needsResize = (effW > maxWidth || effH > maxHeight)
+        let needsFormatConversion = (ext != "jpg")
+        let isAlreadyNativeSize = (effW == nativeLongSide && effH == nativeShortSide)
+            || (effW == nativeShortSide && effH == nativeLongSide)
 
-        guard needsResize || needsFormatConversion else {
+        if isAlreadyNativeSize && orientation == 1 && !needsFormatConversion {
             return nil
         }
 
-        // Compute target max pixel dimension so image fits within 1280x800 bounding box
-        let targetMaxPixel: Int
-        if effW > 0 && effH > 0 {
-            let scaleW = Double(maxWidth) / Double(effW)
-            let scaleH = Double(maxHeight) / Double(effH)
-            let scale = min(1.0, min(scaleW, scaleH))
-            let newW = max(1, Int(round(Double(effW) * scale)))
-            let newH = max(1, Int(round(Double(effH) * scale)))
-            targetMaxPixel = max(newW, newH)
+        // Decode full-resolution upright image with EXIF orientation applied
+        let oriented: CGImage
+        if longestSide > 0 {
+            let decodeOptions: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: longestSide
+            ]
+            guard let img = CGImageSourceCreateThumbnailAtIndex(source, 0, decodeOptions as CFDictionary) else {
+                return nil
+            }
+            oriented = img
         } else {
-            targetMaxPixel = maxWidth
+            guard let img = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+                return nil
+            }
+            oriented = img
         }
 
-        let thumbOptions: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: targetMaxPixel
-        ]
+        let srcW = oriented.width
+        let srcH = oriented.height
+        guard srcW > 0 && srcH > 0 else { return nil }
 
-        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else {
+        // 1. Center-crop symmetrically to 16:10 (landscape) or 10:16 (portrait)
+        let isLandscape = srcW >= srcH
+        let targetW = isLandscape ? nativeLongSide : nativeShortSide
+        let targetH = isLandscape ? nativeShortSide : nativeLongSide
+        let targetRatio = Double(targetW) / Double(targetH)
+        let srcRatio = Double(srcW) / Double(srcH)
+
+        let cropX: Double
+        let cropY: Double
+        let cropW: Double
+        let cropH: Double
+
+        if srcRatio > targetRatio {
+            // Wider than target ratio: crop equal amounts from left and right
+            cropH = Double(srcH)
+            cropW = cropH * targetRatio
+            cropX = (Double(srcW) - cropW) / 2.0
+            cropY = 0.0
+        } else {
+            // Taller than target ratio: crop equal amounts from top and bottom
+            cropW = Double(srcW)
+            cropH = cropW / targetRatio
+            cropX = 0.0
+            cropY = (Double(srcH) - cropH) / 2.0
+        }
+
+        let rx = max(0.0, min(Double(srcW - 1), round(cropX)))
+        let ry = max(0.0, min(Double(srcH - 1), round(cropY)))
+        let rw = max(1.0, min(Double(srcW) - rx, round(cropW)))
+        let rh = max(1.0, min(Double(srcH) - ry, round(cropH)))
+        let cropRect = CGRect(x: rx, y: ry, width: rw, height: rh)
+
+        guard let cropped = oriented.cropping(to: cropRect) else {
             return nil
+        }
+
+        // 2. Resize (downscale or upscale) to exact native dimensions (1280×800 or 800×1280)
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue
+        guard let ctx = CGContext(
+            data: nil,
+            width: targetW,
+            height: targetH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: srgbColorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            return nil
+        }
+        ctx.interpolationQuality = .high
+        ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: targetW, height: targetH))
+
+        guard let resizedImage = ctx.makeImage() else {
+            return nil
+        }
+
+        // 3. Apply subtle luminance sharpening (avoids color fringing)
+        var cgImage = resizedImage
+        let ciInput = CIImage(cgImage: resizedImage)
+        if let filter = CIFilter(name: "CISharpenLuminance") {
+            filter.setValue(ciInput, forKey: kCIInputImageKey)
+            filter.setValue(sharpenAmount, forKey: kCIInputSharpnessKey)
+            filter.setValue(sharpenRadius, forKey: kCIInputRadiusKey)
+            if let output = filter.outputImage?.cropped(to: ciInput.extent),
+               let sharpened = ciContext.createCGImage(output, from: ciInput.extent) {
+                cgImage = sharpened
+            }
         }
 
         let tempDir = FileManager.default.temporaryDirectory
@@ -64,12 +142,7 @@ enum ImageResizer {
         try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
 
         let baseName = sourceURL.deletingPathExtension().lastPathComponent
-        let destName: String
-        if ext == "jpg" || ext == "jpeg" {
-            destName = sourceURL.lastPathComponent
-        } else {
-            destName = baseName + ".jpg"
-        }
+        let destName = baseName + ".jpg"
 
         let tempURL = tempDir.appendingPathComponent("\(UUID().uuidString)_\(destName)")
 
@@ -83,7 +156,7 @@ enum ImageResizer {
         }
 
         let destProps: [CFString: Any] = [
-            kCGImageDestinationLossyCompressionQuality: 0.88
+            kCGImageDestinationLossyCompressionQuality: 0.95
         ]
         CGImageDestinationAddImage(dest, cgImage, destProps as CFDictionary)
 

@@ -9,11 +9,13 @@ INSTALL_APP="$HOME/Applications/FrameCommander.app"
 rm -rf "$BUILD_DIR"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
-echo "Compiling FrameCommander..."
+ARCH="$(uname -m)"
+echo "Compiling FrameCommander ($ARCH)..."
 swiftc \
   -O \
-  -target x86_64-apple-macos12.0 \
+  -target "${ARCH}-apple-macos12.0" \
   -framework Cocoa \
+  -framework CoreImage \
   -framework ImageIO \
   -framework AVFoundation \
   -framework CoreMedia \

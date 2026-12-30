@@ -105,7 +105,7 @@ final class MainWindowController: NSWindowController, FilePaneDelegate, NSSplitV
 
         resizeCheckbox.state = .off
         resizeCheckbox.font = NSFont.systemFont(ofSize: 12)
-        resizeCheckbox.toolTip = "When copying Mac → Frame, downscales larger images and converts HEIC/TIFF/WebP to 1280×800 JPEG (preserving aspect ratio & orientation)."
+        resizeCheckbox.toolTip = "When copying Mac → Frame, center-crops to 16:10 (landscape) or 10:16 (portrait), scales to exact 1280×800 or 800×1280, and converts all non-.jpg image formats (HEIC, JPEG, PNG, WebP, TIFF, etc.) to .jpg at 95% quality."
         resizeCheckbox.translatesAutoresizingMaskIntoConstraints = false
 
         transcodeCheckbox.state = .off

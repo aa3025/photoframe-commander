@@ -173,6 +173,11 @@ final class ADBClient {
         _ = try? runADB(["disconnect"])
     }
 
+    func shutdownADBServer() {
+        _ = try? runADB(["disconnect"])
+        _ = try? runADB(["kill-server"])
+    }
+
     func powerOff(serial: String) throws {
         let res = try runADB(["shell", "svc power shutdown || reboot -p"], serial: serial)
         if res.status != 0 && !res.stderr.isEmpty {
@@ -730,17 +735,62 @@ final class ADBClient {
         """#
         _ = try? runADB(["shell", cleanupScript], serial: serial)
 
-        // 2. Query MediaStore videos and parse safely in Swift
-        var videoInsertSQL: [String] = []
+        // 2. Query MediaStore images & videos and parse safely in Swift
+        var mediaInsertSQL: [String] = []
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let df = DateFormatter()
+        df.dateFormat = "yyyy/MM/dd HH:mm"
+        let nowStr = df.string(from: Date())
+        let sqlNowStr = nowStr.replacingOccurrences(of: "'", with: "''")
+
+        // 2a. Register any images from MediaStore missing in MEDIA_BEAN (e.g. .jpeg files AiMor skips)
+        if let imgRes = try? runADB([
+            "shell",
+            "content query --uri content://media/external/images/media --projection _id:_data:width:height 2>/dev/null"
+        ], serial: serial), imgRes.status == 0 {
+            let lines = imgRes.stdout
+                .replacingOccurrences(of: "\r", with: "")
+                .components(separatedBy: "\n")
+
+            for line in lines where line.hasPrefix("Row:") {
+                guard let idRange = line.range(of: "_id="),
+                      let dataRange = line.range(of: ", _data="),
+                      let widthRange = line.range(of: ", width="),
+                      let heightRange = line.range(of: ", height=") else {
+                    continue
+                }
+
+                let imgId = Int64(line[idRange.upperBound..<dataRange.lowerBound]) ?? 0
+                let imgPath = String(line[dataRange.upperBound..<widthRange.lowerBound])
+                let widthStr = String(line[widthRange.upperBound..<heightRange.lowerBound])
+                let heightStr = String(line[heightRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+
+                guard !imgPath.isEmpty else { continue }
+                if imgPath.contains("/aimor/thumbnail/") || imgPath.contains("/.thumbnails/") || imgPath.contains("/Android/") {
+                    continue
+                }
+
+                let width = Double(widthStr) ?? 1280.0
+                let height = Double(heightStr) ?? 800.0
+                let fileName = (imgPath as NSString).lastPathComponent
+
+                let sqlPath = imgPath.replacingOccurrences(of: "'", with: "''")
+                let sqlName = fileName.replacingOccurrences(of: "'", with: "''")
+
+                let sql = """
+                INSERT INTO MEDIA_BEAN (DEST_FILE_NAME, MEDIA_TYPE, IS_DISPLAY, TITLE, U_ID, MEDIA_PATH, IS_AUTO_PLAY, DURATION, MUTE, SCALE_TYPE, MAX_SCALE, MIN_SCALE, M_MULTIPLE, FOCUS_X, FOCUS_Y, TAKEN_PIC_TIME, UPLOAD_TIME, UPLOAD_TIME_LONG, PHOTO_WIDTH, PHOTOHEIGHT, LIKED, GROUP_LABEL, MEDIA_STORE_ID) \
+                SELECT '\(sqlName)', 0, 0, '\(sqlName)', 0, '\(sqlPath)', 0, 0.0, 0, 1, 1.0, 1.0, 1.0, 0.5, 0.5, '\(nowMs)', '\(sqlNowStr)', \(nowMs), \(width), \(height), 0, '', \(imgId) \
+                WHERE NOT EXISTS (SELECT 1 FROM MEDIA_BEAN WHERE MEDIA_PATH='\(sqlPath)');
+                """
+                mediaInsertSQL.append(sql)
+            }
+        }
+
+        // 2b. Register any videos from MediaStore missing in MEDIA_BEAN
         if let vidRes = try? runADB([
             "shell",
             "content query --uri content://media/external/video/media --projection _id:_data:duration:width:height 2>/dev/null"
         ], serial: serial), vidRes.status == 0 {
-            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-            let df = DateFormatter()
-            df.dateFormat = "yyyy/MM/dd HH:mm"
-            let nowStr = df.string(from: Date())
-
             let lines = vidRes.stdout
                 .replacingOccurrences(of: "\r", with: "")
                 .components(separatedBy: "\n")
@@ -768,20 +818,19 @@ final class ADBClient {
 
                 let sqlPath = vidPath.replacingOccurrences(of: "'", with: "''")
                 let sqlName = fileName.replacingOccurrences(of: "'", with: "''")
-                let sqlNowStr = nowStr.replacingOccurrences(of: "'", with: "''")
 
                 let sql = """
                 INSERT INTO MEDIA_BEAN (DEST_FILE_NAME, MEDIA_TYPE, IS_DISPLAY, TITLE, U_ID, MEDIA_PATH, IS_AUTO_PLAY, DURATION, MUTE, SCALE_TYPE, MAX_SCALE, MIN_SCALE, M_MULTIPLE, FOCUS_X, FOCUS_Y, TAKEN_PIC_TIME, UPLOAD_TIME, UPLOAD_TIME_LONG, PHOTO_WIDTH, PHOTOHEIGHT, LIKED, GROUP_LABEL, MEDIA_STORE_ID) \
                 SELECT '\(sqlName)', 1, 0, '\(sqlName)', 0, '\(sqlPath)', 1, \(dur), 0, 1, 1.0, 1.0, 1.0, 0.5, 0.5, '\(nowMs)', '\(sqlNowStr)', \(nowMs), \(width), \(height), 0, '', \(vidId) \
                 WHERE NOT EXISTS (SELECT 1 FROM MEDIA_BEAN WHERE MEDIA_PATH='\(sqlPath)');
                 """
-                videoInsertSQL.append(sql)
+                mediaInsertSQL.append(sql)
             }
         }
 
-        // 3. Stop AiMor, prune missing MEDIA_BEAN rows, register any new videos, fix DB ownership, and relaunch
+        // 3. Stop AiMor, prune missing MEDIA_BEAN rows, register any new images/videos, fix DB ownership, and relaunch
         var insertCommands = ""
-        for sql in videoInsertSQL {
+        for sql in mediaInsertSQL {
             let qSql = Formatters.shellQuote(sql)
             insertCommands += "  /system/xbin/sqlite3 \"$DB\" \(qSql)\n"
         }
